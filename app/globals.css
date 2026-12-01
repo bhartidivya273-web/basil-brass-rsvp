@@ -1,0 +1,145 @@
+:root {
+  --bg: #f7f4ee;
+  --ink: #1f1d1a;
+  --muted: #6b655c;
+  --card: #ffffff;
+  --line: #e4ddd0;
+  --brass: #a67c2e;
+  --basil: #3f6b45;
+  --ok-bg: #edf5ee;
+  --err: #9b2c2c;
+  --err-bg: #fbeeee;
+  --warn: #7a5a12;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+.wrap {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 48px 16px 64px;
+}
+
+.brand {
+  margin: 0;
+  color: var(--brass);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+h1 {
+  margin: 4px 0 8px;
+  font-size: 32px;
+  line-height: 1.2;
+}
+
+.lede {
+  margin: 0 0 28px;
+  color: var(--muted);
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 24px;
+}
+
+h2 {
+  margin: 0 0 6px;
+  font-size: 19px;
+}
+
+.hint {
+  margin: 0 0 20px;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+a {
+  color: var(--basil);
+  font-weight: 600;
+}
+
+code {
+  font-size: 0.92em;
+  background: var(--bg);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+label {
+  flex-basis: 100%;
+  font-weight: 600;
+  font-size: 15px;
+}
+
+input[type="file"] {
+  flex: 1 1 240px;
+  min-width: 0;
+  font: inherit;
+  font-size: 15px;
+}
+
+button {
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  background: var(--basil);
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 22px;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.msg {
+  margin-top: 20px;
+  padding: 14px 16px;
+  border-radius: 8px;
+  font-size: 15px;
+}
+
+.msg p {
+  margin: 0;
+}
+
+.msg ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+
+.msg.ok {
+  background: var(--ok-bg);
+}
+
+.msg.error {
+  background: var(--err-bg);
+  color: var(--err);
+}
+
+.msg .warnings {
+  color: var(--warn);
+}

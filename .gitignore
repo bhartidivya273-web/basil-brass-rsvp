@@ -9,8 +9,9 @@ out/
 .env*
 !.env.example
 
-# macOS
+# macOS and local tool settings
 .DS_Store
+.claude/
 
 # faculty brief and course material: not published
 *.pdf
