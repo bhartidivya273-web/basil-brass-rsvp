@@ -2,6 +2,7 @@
   "name": "basil-brass-rsvp",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Basil & Brass RSVP system: upload one guest list, get a reliable final headcount and dietary summary.",
   "engines": {
     "node": ">=20"
@@ -15,7 +16,8 @@
   "dependencies": {
     "next": "^16.4.6",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

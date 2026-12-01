@@ -57,7 +57,9 @@ function ResultView({ result }: { result: UploadResult }) {
     <div className={`msg ${result.ok ? "ok" : "error"}`}>
       {result.ok ? (
         <p>
-          <strong>{result.event_id}</strong>: {result.guests} guests, {result.emails_sent} invitations sent.
+          <strong>{result.event_id}</strong>: file is valid. {result.guests}{" "}
+          {result.guests === 1 ? "guest" : "guests"}, {result.emails_sent}{" "}
+          {result.emails_sent === 1 ? "invitation" : "invitations"} sent.
         </p>
       ) : (
         <p>

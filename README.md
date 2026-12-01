@@ -17,6 +17,16 @@ npm test         # unit tests (Vitest)
 npm run build    # production build
 ```
 
+## Test files
+
+`node scripts/make-fixtures.mjs` writes `fixtures/`: one good 5-guest file, one valid file with a long-window warning, and one bad file per validation rule (missing sheet, missing column, empty guest list, bad or missing emails, no host email, bad capacity, bad timers, duplicates, missing ID or name, two event rows, bad VIP value, not an .xlsx, empty file). Try one against the live site:
+
+```bash
+curl -s -F "file=@fixtures/bad-no-host-email.xlsx" https://basil-brass-rsvp-pearl.vercel.app/api/upload
+```
+
+A bad file always returns HTTP 200 with `"ok": false` and the full list of problems, and nothing is sent to guests.
+
 ## Environment variables
 
 Set these in Vercel (Project → Settings → Environment Variables) and in a local `.env.local`, which is never committed. `.env.example` lists the names only.

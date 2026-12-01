@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { GUEST_HEADERS, eventWith, goodWorkbook } from "./helpers/makeWorkbook";
 import { GET as healthGET } from "@/app/api/health/route";
 import { GET as uploadGET, POST as uploadPOST } from "@/app/api/upload/route";
 
@@ -13,9 +15,9 @@ describe("GET /api/health", () => {
 });
 
 describe("/api/upload", () => {
-  it("POST with no body returns 400 JSON with an error", async () => {
+  it("POST with no body returns 200 JSON with ok:false with an error", async () => {
     const res = await uploadPOST(new Request("http://x/api/upload", { method: "POST" }));
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.ok).toBe(false);
     expect(body.errors.length).toBeGreaterThan(0);
@@ -32,7 +34,25 @@ describe("/api/upload", () => {
     expect(body.errors.length).toBeGreaterThan(0);
   });
 
-  it("POST with a JSON body (not multipart) returns 400 JSON", async () => {
+  it("POST with a chosen but empty file says the file isn't a readable .xlsx", async () => {
+    const fd = new FormData();
+    fd.set("file", new Blob([]), "guests.xlsx");
+    const res = await uploadPOST(new Request("http://x/api/upload", { method: "POST", body: fd }));
+    expect(res.status).toBe(200);
+    expect((await res.json()).errors).toEqual([
+      "This file isn't a readable .xlsx. Upload the Basil & Brass template.",
+    ]);
+  });
+
+  it("POST with no file chosen in the form says no file was received", async () => {
+    const fd = new FormData();
+    fd.set("file", new File([], ""));
+    const res = await uploadPOST(new Request("http://x/api/upload", { method: "POST", body: fd }));
+    expect(res.status).toBe(200);
+    expect((await res.json()).errors[0]).toMatch(/^No file received/);
+  });
+
+  it("POST with a JSON body (not multipart) returns 200 JSON with ok:false", async () => {
     const res = await uploadPOST(
       new Request("http://x/api/upload", {
         method: "POST",
@@ -40,13 +60,65 @@ describe("/api/upload", () => {
         body: "{}",
       }),
     );
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(200);
     expect((await res.json()).ok).toBe(false);
   });
 
+  it("POST with the real template returns 200 ok with the event and guest count", async () => {
+    const fd = new FormData();
+    fd.set("file", new Blob([readFileSync("public/template.xlsx")]), "template.xlsx");
+    const res = await uploadPOST(new Request("http://x/api/upload", { method: "POST", body: fd }));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({ ok: true, errors: [], event_id: "EV-01", guests: 1, emails_sent: 0 });
+  });
+
+  it("POST with the template as a raw binary body also works", async () => {
+    const res = await uploadPOST(
+      new Request("http://x/api/upload", { method: "POST", body: readFileSync("public/template.xlsx") }),
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json()).ok).toBe(true);
+  });
+
+  it("POST with a bad workbook returns 200 ok:false with every problem and the readable event ID", async () => {
+    const fd = new FormData();
+    const buf = goodWorkbook({ guests: [GUEST_HEADERS], event: eventWith("host_email", "") });
+    fd.set("file", new Blob([buf]), "bad.xlsx");
+    const res = await uploadPOST(new Request("http://x/api/upload", { method: "POST", body: fd }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      ok: false,
+      event_id: "EV-01",
+      emails_sent: 0,
+      errors: [
+        "The guest list has no guests.",
+        "The event has no host email, so there is no one to report to.",
+      ],
+    });
+  });
+
   it("GET returns 405 JSON", async () => {
-    const res = uploadGET();
+    const res = uploadGET(new Request("http://x/api/upload"));
     expect(res.status).toBe(405);
     expect((await res.json()).ok).toBe(false);
+  });
+
+  it("a plain browser form submit gets a readable HTML page with escaped errors", async () => {
+    const fd = new FormData();
+    fd.set("file", new Blob(["<script>x</script>"]), "bad.xlsx");
+    const res = await uploadPOST(
+      new Request("http://x/api/upload", {
+        method: "POST",
+        headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+        body: fd,
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/text\/html/);
+    const html = await res.text();
+    expect(html).toContain("No emails were sent to guests.");
+    expect(html).toContain("This file isn&#39;t a readable .xlsx.");
+    expect(html).toContain('href="/"');
   });
 });
