@@ -2,7 +2,8 @@
 
 The host uploads one Excel guest list. The system emails every guest, reads their replies, sends reminders and one clarifying email where needed, and at window close emails the host one reliable **Final headcount** with a dietary summary. It talks to guests and the host only. It never contacts the caterer.
 
-- **Live URL:** _added once deployed_
+- **Live URL:** https://basil-brass-rsvp-pearl.vercel.app
+- **Repo:** https://github.com/bhartidivya273-web/basil-brass-rsvp (Vercel auto-deploys from `main`)
 - **Spec:** [BUILD_SPEC.md](BUILD_SPEC.md) · **Decisions:** [DECISIONS.md](DECISIONS.md)
 
 ## Run locally
