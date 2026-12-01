@@ -1,4 +1,4 @@
-import type { UploadResult } from "@/app/api/upload/route";
+import type { UploadResult } from "./types";
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);

@@ -1,17 +1,15 @@
-import { parseWorkbook } from "@/lib/parseWorkbook";
+import { handleUpload } from "@/lib/uploadFlow";
+import { realDeps } from "@/lib/deps";
 import { renderUploadHtml } from "@/lib/uploadHtml";
+import type { UploadResult } from "@/lib/types";
+
+export type { UploadResult } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
-
-/** The JSON every /api/upload response returns, success or failure. */
-export type UploadResult = {
-  ok: boolean;
-  errors: string[];
-  warnings: string[];
-  event_id: string | null;
-  guests: number;
-  emails_sent: number;
-};
+/** Seconds. Invitations stop starting after SEND_BUDGET_MS; the rest are queued for the tick. */
+export const maxDuration = 60;
+const SEND_BUDGET_MS = 40_000;
+const SEND_CONCURRENCY = 3;
 
 const NO_FILE = "No file received. Choose the Basil & Brass .xlsx template and press Upload.";
 
@@ -75,23 +73,13 @@ export async function POST(req: Request): Promise<Response> {
     }
     if (!bytes) return respond(req, HANDLED_PROBLEM, { errors: [NO_FILE] });
 
-    const parsed = parseWorkbook(bytes);
-    if (!parsed.ok || !parsed.event) {
-      return respond(req, HANDLED_PROBLEM, {
-        errors: parsed.errors,
-        warnings: parsed.warnings,
-        event_id: parsed.reportTo.event_id,
-      });
-    }
-
-    // Step 2: the file is valid. Sending invitations arrives in Step 3.
-    return respond(req, 200, {
-      ok: true,
-      event_id: parsed.event.event_id,
-      guests: parsed.guests.length,
-      emails_sent: 0,
-      warnings: [...parsed.warnings, "Sending invitations is not switched on yet, so no emails were sent."],
+    const result = await handleUpload(bytes, {
+      ...realDeps(),
+      now: () => new Date(),
+      budgetMs: SEND_BUDGET_MS,
+      concurrency: SEND_CONCURRENCY,
     });
+    return respond(req, result.ok ? 200 : HANDLED_PROBLEM, result);
   } catch {
     return Response.json(
       {

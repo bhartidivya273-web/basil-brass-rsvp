@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { UploadResult } from "./api/upload/route";
+import type { UploadResult } from "@/lib/types";
 
 type State =
   | { kind: "idle" }

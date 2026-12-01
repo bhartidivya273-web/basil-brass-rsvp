@@ -64,21 +64,26 @@ describe("/api/upload", () => {
     expect((await res.json()).ok).toBe(false);
   });
 
-  it("POST with the real template returns 200 ok with the event and guest count", async () => {
+  // Tests run without DATABASE_URL or Gmail settings, so a valid file stops at "not set up".
+  it("POST with the real template and no email settings: 200, ok:false, nothing sent", async () => {
     const fd = new FormData();
     fd.set("file", new Blob([readFileSync("public/template.xlsx")]), "template.xlsx");
     const res = await uploadPOST(new Request("http://x/api/upload", { method: "POST", body: fd }));
     expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body).toMatchObject({ ok: true, errors: [], event_id: "EV-01", guests: 1, emails_sent: 0 });
+    expect(await res.json()).toMatchObject({
+      ok: false,
+      event_id: "EV-01",
+      emails_sent: 0,
+      errors: ["Email sending isn't set up yet, so nothing was saved and no emails were sent."],
+    });
   });
 
-  it("POST with the template as a raw binary body also works", async () => {
+  it("POST with the template as a raw binary body is read too", async () => {
     const res = await uploadPOST(
       new Request("http://x/api/upload", { method: "POST", body: readFileSync("public/template.xlsx") }),
     );
     expect(res.status).toBe(200);
-    expect((await res.json()).ok).toBe(true);
+    expect((await res.json()).event_id).toBe("EV-01");
   });
 
   it("POST with a bad workbook returns 200 ok:false with every problem and the readable event ID", async () => {
