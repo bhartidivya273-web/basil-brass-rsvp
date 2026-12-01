@@ -33,8 +33,10 @@ Set these in Vercel (Project → Settings → Environment Variables) and in a lo
 
 | Name | What it is |
 |---|---|
-| `GMAIL_USER` | Sending Gmail address |
-| `GMAIL_APP_PASSWORD` | Gmail app password (needs 2-step verification) |
+| `GMAIL_USER` | The sending Google account's address |
+| `GOOGLE_CLIENT_ID` | OAuth client ID (Google Cloud, Internal app) |
+| `GOOGLE_CLIENT_SECRET` | OAuth client secret |
+| `GOOGLE_REFRESH_TOKEN` | Refresh token for the sending account (scopes: `gmail.send`, `gmail.readonly`) |
 | `DATABASE_URL` | Neon Postgres connection string. Set automatically when Neon is connected in Vercel → Storage |
 | `GEMINI_API_KEY` | Gemini API key for reading guest replies |
 | `CRON_SECRET` | Shared secret that cron-job.org sends to `/api/tick` |

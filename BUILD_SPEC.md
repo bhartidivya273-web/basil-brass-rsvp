@@ -50,8 +50,8 @@ Any wrong, private or login-walled link scores 0. UI polish earns nothing from t
 |---|---|---|
 | App + hosting | Next.js (App Router, TypeScript) on Vercel Hobby | Required for G; static page keeps A safe |
 | Excel parsing | `xlsx` (SheetJS) | Reads both sheets in a few lines |
-| Sending email | Gmail + app password via `nodemailer` | Sends to any address with no owned domain |
-| Reading replies | Same Gmail via IMAP (`imapflow`) | No webhooks or domain setup |
+| Sending email | Gmail API with OAuth (school Google account, Internal OAuth app), plain `fetch`, no SMTP (was Gmail app password + `nodemailer`; changed by Divya 2026-12-01) | Sends to any address with no owned domain; no app password; a Workspace admin turning off SMTP or IMAP cannot break it |
+| Reading replies | Same account through the Gmail API (`gmail.readonly`), polled by the tick; replaces IMAP (`imapflow`) | No webhooks or domain setup |
 | State | Neon Postgres, created from Vercel Storage (was Supabase; switched 2026-12-01, approved by Divya) | Ticks are stateless; state must persist. Neon wakes itself on the next request, so it never stays paused like a free Supabase project |
 | Reply understanding | Gemini Flash, JSON output only | Guests write freely; regex alone misses replies |
 | Clock | cron-job.org calls `/api/tick` every 2 minutes | Vercel Hobby cron runs once a day only |
@@ -262,7 +262,7 @@ One Next.js app on Vercel, one Gmail account, one Neon Postgres database (via Ve
 
 ```
 Upload path:  Host -> POST /api/upload (.xlsx) -> parse + validate whole file
-              -> save event + guests -> send invitations (nodemailer) -> JSON result
+              -> save event + guests -> send invitations (Gmail API) -> JSON result
 Loop (every 2 min): cron-job.org -> GET /api/tick (secret header)
               -> lock -> read new replies (IMAP) -> Gemini labels -> decide()
               -> send reminders / clarifications -> if window closed:
@@ -307,7 +307,9 @@ One active event at a time is enough. If a second file is uploaded with a new ev
 
 ```
 GMAIL_USER=
-GMAIL_APP_PASSWORD=
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_REFRESH_TOKEN=
 DATABASE_URL=
 GEMINI_API_KEY=
 CRON_SECRET=
@@ -339,7 +341,7 @@ Use Vitest. Required tests: every status transition, one-clarification-only, max
 
 **Step 2: D, then B.** Parse and validate the .xlsx; show errors on the page; `POST /api/upload` returns JSON. No email yet. Build the template file and one bad copy per row in the validation table. Unit tests for parser and validation.
 
-**Step 3: Send invitations.** Gmail sending via nodemailer, database rows saved, every subject starts with `[EV-xx]`. Host-error email on bad file (only when a valid host email exists).
+**Step 3: Send invitations.** Gmail API sending, database rows saved, every subject starts with `[EV-xx]`. Host-error email on bad file (only when a valid host email exists).
 
 **Step 4: Read replies.** `/api/tick` reads the inbox over IMAP, Gemini labels, `decide()` applies the rules. Unit tests for all rules.
 
@@ -349,7 +351,7 @@ Use Vitest. Required tests: every status transition, one-clarification-only, max
 
 **Step 7: E.** Divya records the demo from the rehearsal with short timers, in her own voice. Help her script it (separate file if asked).
 
-Account setup needed from Divya (guide her step by step when you reach each one): a **new Gmail account** with 2-step verification and an app password, a **Neon database** (Vercel → Storage → Neon), a **Gemini API key**, a **GitHub account**, a **Vercel account**, a **cron-job.org account**.
+Account setup needed from Divya (guide her step by step when you reach each one): the **school Google account** with an Internal OAuth client and a refresh token (no new Gmail, no app password), a **Neon database** (Vercel → Storage → Neon), a **Gemini API key**, a **GitHub account**, a **Vercel account**, a **cron-job.org account**.
 
 ---
 
