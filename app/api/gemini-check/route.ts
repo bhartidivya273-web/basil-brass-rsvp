@@ -13,8 +13,9 @@ const SAMPLES: { text: string; intent: string; plus_ones: number }[] = [
 ];
 
 function authorised(req: Request): boolean {
-  const expected = process.env.CRON_SECRET;
-  const given = req.headers.get("x-cron-secret");
+  // Trimmed: a value pasted into a settings page often picks up a stray space or newline.
+  const expected = process.env.CRON_SECRET?.trim();
+  const given = req.headers.get("x-cron-secret")?.trim();
   if (!expected || !given) return false;
   const a = Buffer.from(given);
   const b = Buffer.from(expected);
