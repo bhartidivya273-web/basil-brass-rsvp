@@ -5,9 +5,10 @@ import type { Interpretation } from "@/lib/interpretation";
 
 const CLOSES = new Date("2026-12-01T10:15:00Z");
 const BEFORE = new Date("2026-12-01T10:00:00Z");
-const facts = (o: Partial<{ receivedAt: Date; optOut: boolean }> = {}) => ({
+const facts = (o: Partial<{ receivedAt: Date; optOut: boolean; now: Date }> = {}) => ({
   receivedAt: o.receivedAt ?? BEFORE,
   windowClosesAt: CLOSES,
+  now: o.now ?? o.receivedAt ?? BEFORE,
   optOut: o.optOut ?? false,
 });
 const label = (intent: Interpretation["intent"], plus_ones = 0, extra: Partial<Interpretation> = {}): Interpretation => ({
@@ -55,6 +56,18 @@ describe("decide: every transition in spec section 6", () => {
       send: "CLARIFICATION",
       clarifications_sent: 1,
     });
+  });
+
+  it("unclear reply received before close but processed after it → DECLINED, no clarification", () => {
+    const late = new Date(CLOSES.getTime() + 60_000);
+    expect(decide(invited, facts({ now: late }), label("unclear"))).toMatchObject({
+      action: "update",
+      status: "DECLINED",
+      send: null,
+      clarifications_sent: 0,
+    });
+    // an accept received before close still counts even if processed after it
+    expect(decide(invited, facts({ now: late }), label("accept", 1))).toMatchObject({ status: "ACCEPTED", plus_ones: 1 });
   });
 
   it("CLARIFYING + unclear again → DECLINED, no second clarification", () => {

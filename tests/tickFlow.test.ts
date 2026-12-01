@@ -334,8 +334,37 @@ describe("runTick: failures are retried, never half-applied", () => {
       run(Array.from({ length: 4 }, (_, i) => ({ pk: 200 + i, guest_id: `G${i}`, email: `h${i}@example.com` }))),
     ];
     for (let i = 0; i < 4; i++) inbox.add(`n${i}`, `h${i}@example.com`, "Re: [EV-01]", `no ${i}`, at(1 + i));
-    const r = await runTick({ ...deps, now: () => new Date(clock), limits: { replyBudgetMs: 30_000 } });
+    const r = await runTick({ ...deps, now: () => new Date(clock), limits: { replyBudgetMs: 30_000, concurrency: 1 } });
     expect(r.replies_processed).toBe(2); // started at 0 s and 20 s; the third would start at 40 s
+    expect(r.waiting).toBe(2);
+  });
+
+  it("handles different guests' replies in parallel", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    gemini.interpret = async () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight--;
+      return L("decline");
+    };
+    store.runs = [
+      run(Array.from({ length: 6 }, (_, i) => ({ pk: 300 + i, guest_id: `G${i}`, email: `p${i}@example.com` }))),
+    ];
+    for (let i = 0; i < 6; i++) inbox.add(`p${i}`, `p${i}@example.com`, "Re: [EV-01]", `no ${i}`, at(1 + i));
+    const r = await runTick({ ...deps, limits: { concurrency: 4 } });
+    expect(r.replies_processed).toBe(6);
+    expect(maxInFlight).toBe(4);
+  });
+
+  it("if a guest's earlier reply fails, their later reply waits too (order is kept)", async () => {
+    inbox.add("m1", "arjun@example.com", "Re: [EV-01]", "maybe", at(5));
+    inbox.add("m2", "arjun@example.com", "Re: [EV-01]", "yes", at(6));
+    gemini.answers["maybe"] = "throw";
+    gemini.answers["yes"] = L("accept");
+    const r = await runTick(deps);
+    expect(store.applied).toEqual([]);
     expect(r.waiting).toBe(2);
   });
 

@@ -15,6 +15,8 @@ export type ReplyFacts = {
   /** When Gmail received the reply (not when we processed it). */
   receivedAt: Date;
   windowClosesAt: Date;
+  /** When we are processing the reply (may be after it was received). */
+  now: Date;
   /** A stop phrase was found in code (checked before Gemini). */
   optOut: boolean;
 };
@@ -75,7 +77,13 @@ export function decide(guest: GuestState, facts: ReplyFacts, label: Interpretati
     case "unsubscribe":
       return { ...base, status: "DECLINED", opted_out: true };
     case "unclear":
-      if (guest.status === "INVITED" && guest.clarifications_sent < MAX_CLARIFICATIONS) {
+      // A clarification sent after the window closed could never be answered in time:
+      // the guest counts as not attending, the same as staying unclear (DECISIONS.md).
+      if (
+        guest.status === "INVITED" &&
+        guest.clarifications_sent < MAX_CLARIFICATIONS &&
+        facts.now.getTime() < facts.windowClosesAt.getTime()
+      ) {
         return { ...base, status: "CLARIFYING", send: "CLARIFICATION", clarifications_sent: guest.clarifications_sent + 1 };
       }
       return { ...base, status: "DECLINED" };

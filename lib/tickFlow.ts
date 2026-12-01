@@ -17,7 +17,7 @@ export type TickDeps = {
   now: () => Date;
   /** 0 for the cron; > 0 for the public "Check replies now" button. */
   minGapMs: number;
-  limits?: { maxReplies?: number; maxScan?: number; maxInvites?: number; replyBudgetMs?: number };
+  limits?: { maxReplies?: number; maxScan?: number; maxInvites?: number; replyBudgetMs?: number; concurrency?: number };
 };
 
 export type TickResult = {
@@ -71,7 +71,7 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     const runs = await deps.store.activeRuns(deps.now());
     if (runs.length === 0) return result;
     await sendQueuedInvites(deps, runs, maxInvites, result);
-    await processReplies(deps, runs, maxReplies, maxScan, startedAt + replyBudgetMs, result);
+    await processReplies(deps, runs, maxReplies, maxScan, startedAt + replyBudgetMs, deps.limits?.concurrency ?? 4, result);
   } catch (e) {
     result.errors.push(short(e));
   } finally {
@@ -113,6 +113,7 @@ async function processReplies(
   maxReplies: number,
   maxScan: number,
   stopStartingAt: number,
+  concurrency: number,
   result: TickResult,
 ) {
   const earliest = new Date(Math.min(...runs.map((r) => r.t0.getTime())) - LOOKBACK_MS);
@@ -157,19 +158,39 @@ async function processReplies(
 
   // Earliest replies first: reply time decides seat order.
   candidates.sort((a, b) => a.meta.receivedAt.getTime() - b.meta.receivedAt.getTime());
-  result.waiting = Math.max(0, candidates.length - maxReplies);
+  const batch = candidates.slice(0, maxReplies);
+  result.waiting = candidates.length - batch.length;
 
-  for (const c of candidates.slice(0, maxReplies)) {
-    if (deps.now().getTime() >= stopStartingAt) {
-      result.waiting++; // out of time this run: picked up next tick
-      continue;
-    }
-    const handled = await handleReply(deps, c, result).catch((e) => {
-      result.errors.push(`Reply from ${c.guest.guest_id}: ${short(e)}`);
-      return false;
-    });
-    if (!handled) result.waiting++;
+  // Different guests run in parallel (Gemini takes seconds per reply); one guest's replies stay in order.
+  const byGuest = new Map<number, Candidate[]>();
+  for (const c of batch) {
+    const list = byGuest.get(c.guest.pk) ?? [];
+    list.push(c);
+    byGuest.set(c.guest.pk, list);
   }
+  const queue = [...byGuest.values()];
+
+  async function worker() {
+    for (let group = queue.shift(); group; group = queue.shift()) {
+      for (let i = 0; i < group.length; i++) {
+        const c = group[i];
+        if (deps.now().getTime() >= stopStartingAt) {
+          result.waiting += group.length - i; // out of time this run: picked up next tick
+          break;
+        }
+        const handled = await handleReply(deps, c, result).catch((e) => {
+          result.errors.push(`Reply from ${c.guest.guest_id}: ${short(e)}`);
+          return false;
+        });
+        if (!handled) {
+          // Keep this guest's later replies waiting too, so they are applied in order.
+          result.waiting += group.length - i;
+          break;
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
 }
 
 /** True if the reply is fully handled (applied or logged); false if it must be retried. */
@@ -178,7 +199,12 @@ async function handleReply(deps: TickDeps, c: Candidate, result: TickResult): Pr
   const full = await deps.inbox.getFull(meta.id);
   const text = extractNewText(full.text);
   const state: GuestState = { status: guest.status, clarifications_sent: guest.clarifications_sent };
-  const facts = { receivedAt: meta.receivedAt, windowClosesAt: run.window_closes_at, optOut: isOptOut(text) };
+  const facts = {
+    receivedAt: meta.receivedAt,
+    windowClosesAt: run.window_closes_at,
+    now: deps.now(),
+    optOut: isOptOut(text),
+  };
 
   let d = decide(state, facts, null);
   if (d.action === "needs_label") {
