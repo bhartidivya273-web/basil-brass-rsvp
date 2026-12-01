@@ -34,3 +34,4 @@ Every assumption and every answer to an open question, with date. Never delete o
 - **The status board loads only on request** (button or after an upload), so `/` stays a static page with no server call on load (criterion A).
 - **Gemini model:** `gemini-flash-latest` by default; can be changed with the optional env var `GEMINI_MODEL` without a code change.
 
+- **Gemini thinking set to low (found in the live test).** `gemini-flash-latest` now points at a Gemini 3.x Flash model, which thinks at a medium level by default; a one-line reply took more than 20 s. The interpreter sends `thinkingLevel: "low"` for 3.x models and `thinkingBudget: 0` for 2.5 models, picked from the model name. If a model rejects the setting with a 400, it retries once without it. The Gemini timeout is 25 s, and the tick starts no new reply after 30 s, so one slow call can't push a check past Vercel's 60 s limit. Each Gemini call logs only the model, status and time.

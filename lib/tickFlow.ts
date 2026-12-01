@@ -17,7 +17,7 @@ export type TickDeps = {
   now: () => Date;
   /** 0 for the cron; > 0 for the public "Check replies now" button. */
   minGapMs: number;
-  limits?: { maxReplies?: number; maxScan?: number; maxInvites?: number };
+  limits?: { maxReplies?: number; maxScan?: number; maxInvites?: number; replyBudgetMs?: number };
 };
 
 export type TickResult = {
@@ -43,6 +43,9 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
   const maxReplies = deps.limits?.maxReplies ?? 10;
   const maxScan = deps.limits?.maxScan ?? 200;
   const maxInvites = deps.limits?.maxInvites ?? 30;
+  // Vercel stops the function at 60 s. Gemini can take up to 25 s, so no new reply starts after 30 s.
+  const replyBudgetMs = deps.limits?.replyBudgetMs ?? 30_000;
+  const startedAt = deps.now().getTime();
   const result: TickResult = {
     ok: true,
     ran: false,
@@ -68,7 +71,7 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     const runs = await deps.store.activeRuns(deps.now());
     if (runs.length === 0) return result;
     await sendQueuedInvites(deps, runs, maxInvites, result);
-    await processReplies(deps, runs, maxReplies, maxScan, result);
+    await processReplies(deps, runs, maxReplies, maxScan, startedAt + replyBudgetMs, result);
   } catch (e) {
     result.errors.push(short(e));
   } finally {
@@ -109,6 +112,7 @@ async function processReplies(
   runs: ActiveRun[],
   maxReplies: number,
   maxScan: number,
+  stopStartingAt: number,
   result: TickResult,
 ) {
   const earliest = new Date(Math.min(...runs.map((r) => r.t0.getTime())) - LOOKBACK_MS);
@@ -156,6 +160,10 @@ async function processReplies(
   result.waiting = Math.max(0, candidates.length - maxReplies);
 
   for (const c of candidates.slice(0, maxReplies)) {
+    if (deps.now().getTime() >= stopStartingAt) {
+      result.waiting++; // out of time this run: picked up next tick
+      continue;
+    }
     const handled = await handleReply(deps, c, result).catch((e) => {
       result.errors.push(`Reply from ${c.guest.guest_id}: ${short(e)}`);
       return false;

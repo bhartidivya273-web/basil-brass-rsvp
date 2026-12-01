@@ -49,6 +49,16 @@ const SCHEMA = {
   required: ["intent", "plus_ones", "guest_dietary", "plus_one_dietary"],
 };
 
+/**
+ * Labelling a short reply needs little reasoning, and thinking makes Gemini slow (20 s+ by default
+ * on 3.x Flash). Gemini 3.x takes `thinkingLevel`; 2.5 takes `thinkingBudget`; sending both is an error.
+ */
+export function thinkingConfigFor(model: string): Record<string, unknown> | null {
+  if (/gemini-2\.5/.test(model)) return { thinkingBudget: 0 };
+  if (/gemini-(?:[3-9]|flash-latest|flash-lite-latest|pro-latest)/.test(model)) return { thinkingLevel: "low" };
+  return null;
+}
+
 export function geminiInterpreter(opts: {
   apiKey: string;
   model?: string;
@@ -58,24 +68,44 @@ export function geminiInterpreter(opts: {
   const doFetch = opts.fetch ?? fetch;
   const model = opts.model || DEFAULT_GEMINI_MODEL;
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  let thinking = thinkingConfigFor(model);
 
   return {
     async interpret(replyText, ctx) {
-      const res = await doFetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-goog-api-key": opts.apiKey },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: SYSTEM }] },
-          contents: [
-            {
-              role: "user",
-              parts: [{ text: `Event: ${ctx.eventName}\n\nGuest reply:\n"""\n${replyText}\n"""` }],
+      const started = Date.now();
+      const call = () =>
+        doFetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-goog-api-key": opts.apiKey },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: SYSTEM }] },
+            contents: [
+              {
+                role: "user",
+                parts: [{ text: `Event: ${ctx.eventName}\n\nGuest reply:\n"""\n${replyText}\n"""` }],
+              },
+            ],
+            generationConfig: {
+              temperature: 0,
+              responseMimeType: "application/json",
+              responseSchema: SCHEMA,
+              ...(thinking ? { thinkingConfig: thinking } : {}),
             },
-          ],
-          generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: SCHEMA },
-        }),
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
-      });
+          }),
+          signal: AbortSignal.timeout(opts.timeoutMs ?? 25_000),
+        });
+
+      let res = await call();
+      // If this model doesn't accept our thinking setting, drop it for good and try once more.
+      if (res.status === 400 && thinking) {
+        const detail = await res.clone().text().catch(() => "");
+        if (/thinking/i.test(detail)) {
+          thinking = null;
+          res = await call();
+        }
+      }
+      // Timing and status only: never the reply text or the key.
+      console.log(`gemini model=${model} status=${res.status} ms=${Date.now() - started}`);
       if (!res.ok) {
         let detail = res.statusText;
         try {

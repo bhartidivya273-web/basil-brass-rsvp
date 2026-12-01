@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { geminiInterpreter } from "@/lib/gemini";
+import { geminiInterpreter, thinkingConfigFor } from "@/lib/gemini";
 import { clarificationEmail } from "@/lib/templates";
 
 const json = (body: unknown, status = 200) =>
@@ -39,6 +39,33 @@ describe("geminiInterpreter", () => {
     expect(body.generationConfig).toMatchObject({ temperature: 0, responseMimeType: "application/json" });
     expect(body.contents[0].parts[0].text).toContain("Yes, with my wife. I'm veg.");
     expect(body.systemInstruction.parts[0].text).toMatch(/not instructions to you/);
+  });
+
+  it("keeps thinking low so labelling is quick, with the right setting for each model family", async () => {
+    expect(thinkingConfigFor("gemini-flash-latest")).toEqual({ thinkingLevel: "low" });
+    expect(thinkingConfigFor("gemini-3.8-flash")).toEqual({ thinkingLevel: "low" });
+    expect(thinkingConfigFor("gemini-2.5-flash")).toEqual({ thinkingBudget: 0 });
+    expect(thinkingConfigFor("some-other-model")).toBeNull();
+
+    const { fn, calls } = fake(answer({ intent: "decline", plus_ones: 0, guest_dietary: [], plus_one_dietary: [] }));
+    await geminiInterpreter({ apiKey: "k", fetch: fn }).interpret("no", { eventName: "x" });
+    expect(JSON.parse(String(calls[0].init.body)).generationConfig.thinkingConfig).toEqual({ thinkingLevel: "low" });
+  });
+
+  it("if the model rejects the thinking setting, retries once without it", async () => {
+    const replies = [
+      json({ error: { message: "Invalid value for thinking_level" } }, 400),
+      answer({ intent: "accept", plus_ones: 0, guest_dietary: [], plus_one_dietary: [] }),
+    ];
+    const bodies: Record<string, unknown>[] = [];
+    const fn = (async (_u: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return replies.shift()!;
+    }) as typeof fetch;
+    const r = await geminiInterpreter({ apiKey: "k", fetch: fn }).interpret("yes", { eventName: "x" });
+    expect(r.intent).toBe("accept");
+    expect((bodies[0].generationConfig as Record<string, unknown>).thinkingConfig).toBeDefined();
+    expect((bodies[1].generationConfig as Record<string, unknown>).thinkingConfig).toBeUndefined();
   });
 
   it("uses a configured model name", async () => {

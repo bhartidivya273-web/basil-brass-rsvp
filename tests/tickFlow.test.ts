@@ -323,6 +323,22 @@ describe("runTick: failures are retried, never half-applied", () => {
     expect(r.waiting).toBe(1);
   });
 
+  it("stops starting new replies when the time budget is used up; they wait for the next tick", async () => {
+    let clock = NOW.getTime();
+    gemini.interpret = async (text: string) => {
+      clock += 20_000; // each Gemini call takes 20 s
+      gemini.calls.push(text);
+      return L("decline");
+    };
+    store.runs = [
+      run(Array.from({ length: 4 }, (_, i) => ({ pk: 200 + i, guest_id: `G${i}`, email: `h${i}@example.com` }))),
+    ];
+    for (let i = 0; i < 4; i++) inbox.add(`n${i}`, `h${i}@example.com`, "Re: [EV-01]", `no ${i}`, at(1 + i));
+    const r = await runTick({ ...deps, now: () => new Date(clock), limits: { replyBudgetMs: 30_000 } });
+    expect(r.replies_processed).toBe(2); // started at 0 s and 20 s; the third would start at 40 s
+    expect(r.waiting).toBe(2);
+  });
+
   it("interprets at most 10 replies per tick, earliest first; the rest wait", async () => {
     store.runs = [
       run(Array.from({ length: 12 }, (_, i) => ({ pk: 100 + i, guest_id: `G${i}`, email: `g${i}@example.com` }))),
