@@ -40,6 +40,7 @@ Set these in Vercel (Project → Settings → Environment Variables) and in a lo
 | `DATABASE_URL` | Neon Postgres connection string. Set automatically when Neon is connected in Vercel → Storage |
 | `GEMINI_API_KEY` | Gemini API key for reading guest replies |
 | `CRON_SECRET` | Shared secret that cron-job.org sends to `/api/tick` |
+| `GEMINI_MODEL` | Optional. Gemini model name; default `gemini-flash-latest` |
 
 ## Routes
 
@@ -48,4 +49,6 @@ Set these in Vercel (Project → Settings → Environment Variables) and in a lo
 | `/` | Upload page (static) |
 | `/api/health` | `{ "ok": true }` |
 | `/api/upload` | POST multipart field `file` (.xlsx). Always JSON, never a 500 |
+| `/api/status` | Current event, one line per guest (`G001 \| ATTENDING \| 2`), and which settings are present (true/false only) |
+| `/api/tick` | One loop run: retry queued invitations, read replies, apply the rules. Header `x-cron-secret` from cron-job.org; without it, at most once per 30 s |
 | `/template.xlsx` | The input template |

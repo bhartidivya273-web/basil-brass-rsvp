@@ -1,0 +1,234 @@
+import { decide, type GuestState } from "./decide";
+import { extractNewText } from "./replyText";
+import { isOptOut } from "./optOut";
+import { isBounce, matchReplyToGuest } from "./match";
+import { clarificationEmail, invitationEmail } from "./templates";
+import type { ActiveGuest, ActiveRun, TickStore } from "./store";
+import type { Inbox, InboxMeta } from "./gmailRead";
+import type { Interpreter } from "./gemini";
+import type { Mailer } from "./types";
+
+export type TickDeps = {
+  store: TickStore;
+  inbox: Inbox;
+  mailer: Mailer;
+  /** Null when GEMINI_API_KEY is missing: opt-outs still work, other replies wait. */
+  interpreter: Interpreter | null;
+  now: () => Date;
+  /** 0 for the cron; > 0 for the public "Check replies now" button. */
+  minGapMs: number;
+  limits?: { maxReplies?: number; maxScan?: number; maxInvites?: number };
+};
+
+export type TickResult = {
+  ok: true;
+  ran: boolean;
+  skipped?: string;
+  invites_sent: number;
+  replies_processed: number;
+  replies_ignored: number;
+  clarifications_sent: number;
+  /** Replies seen but not yet handled (over the per-tick cap, or retrying after a failure). */
+  waiting: number;
+  errors: string[];
+};
+
+const LOCK_LEASE_MS = 55_000;
+const LOOKBACK_MS = 5 * 60_000;
+
+const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+
+/** One run of the loop. Never throws: every failure is reported and retried next tick. */
+export async function runTick(deps: TickDeps): Promise<TickResult> {
+  const maxReplies = deps.limits?.maxReplies ?? 10;
+  const maxScan = deps.limits?.maxScan ?? 200;
+  const maxInvites = deps.limits?.maxInvites ?? 30;
+  const result: TickResult = {
+    ok: true,
+    ran: false,
+    invites_sent: 0,
+    replies_processed: 0,
+    replies_ignored: 0,
+    clarifications_sent: 0,
+    waiting: 0,
+    errors: [],
+  };
+
+  let locked = false;
+  try {
+    locked = await deps.store.tryLock(deps.now(), LOCK_LEASE_MS, deps.minGapMs);
+  } catch (e) {
+    result.errors.push(`Database: ${short(e)}`);
+    return result;
+  }
+  if (!locked) return { ...result, skipped: "Another check is running or one ran moments ago." };
+  result.ran = true;
+
+  try {
+    const runs = await deps.store.activeRuns(deps.now());
+    if (runs.length === 0) return result;
+    await sendQueuedInvites(deps, runs, maxInvites, result);
+    await processReplies(deps, runs, maxReplies, maxScan, result);
+  } catch (e) {
+    result.errors.push(short(e));
+  } finally {
+    await deps.store.unlock().catch(() => {});
+  }
+  return result;
+}
+
+async function sendQueuedInvites(deps: TickDeps, runs: ActiveRun[], max: number, result: TickResult) {
+  for (const run of runs) {
+    if (run.status !== "RUNNING" || deps.now() >= run.window_closes_at) continue;
+    for (const g of run.guests) {
+      if (g.invite_sent_at || g.status !== "INVITED" || result.invites_sent >= max) continue;
+      const email = invitationEmail({ event_id: run.event_id, event_name: run.name }, g, run.window_closes_at);
+      try {
+        const { messageId } = await deps.mailer.send({ to: g.email, ...email });
+        result.invites_sent++;
+        await deps.store.recordInviteSent(g.pk, deps.now(), {
+          eventPk: run.eventPk,
+          guestPk: g.pk,
+          kind: "INVITATION",
+          to: g.email,
+          ...email,
+          messageId,
+        });
+        g.invite_sent_at = deps.now();
+      } catch (e) {
+        result.errors.push(`Invitation to ${g.guest_id}: ${short(e)}`);
+      }
+    }
+  }
+}
+
+type Candidate = { meta: InboxMeta; run: ActiveRun; guest: ActiveGuest };
+
+async function processReplies(
+  deps: TickDeps,
+  runs: ActiveRun[],
+  maxReplies: number,
+  maxScan: number,
+  result: TickResult,
+) {
+  const earliest = new Date(Math.min(...runs.map((r) => r.t0.getTime())) - LOOKBACK_MS);
+  const ids = await deps.inbox.listSince(earliest, maxScan);
+  const known = await deps.store.knownMessageIds(ids);
+  const matching = runs.map((r) => ({
+    eventPk: r.eventPk,
+    event_id: r.event_id,
+    guests: r.guests.map((g) => ({ pk: g.pk, email: g.email })),
+  }));
+
+  // Sort out what each new message is, from its headers only.
+  const candidates: Candidate[] = [];
+  for (const id of ids) {
+    if (known.has(id)) continue;
+    let meta: InboxMeta;
+    try {
+      meta = await deps.inbox.getMeta(id);
+    } catch (e) {
+      result.errors.push(`Reading message: ${short(e)}`);
+      continue;
+    }
+    const seenBase = { gmailId: id, receivedAt: meta.receivedAt };
+    if (meta.ours) {
+      await deps.store.recordSeen({ ...seenBase, kind: "OURS" });
+      continue;
+    }
+    if (isBounce(meta.from)) {
+      await deps.store.recordSeen({ ...seenBase, kind: "BOUNCE" });
+      continue;
+    }
+    const hit = matchReplyToGuest(meta.subject, meta.from, matching);
+    if (!hit) {
+      // Not a guest of any running event: keep nothing but the id, so we never look again.
+      await deps.store.recordSeen({ ...seenBase, kind: "UNKNOWN_SENDER" });
+      continue;
+    }
+    const run = runs.find((r) => r.eventPk === hit.eventPk)!;
+    const guest = run.guests.find((g) => g.pk === hit.guestPk)!;
+    candidates.push({ meta, run, guest });
+  }
+
+  // Earliest replies first: reply time decides seat order.
+  candidates.sort((a, b) => a.meta.receivedAt.getTime() - b.meta.receivedAt.getTime());
+  result.waiting = Math.max(0, candidates.length - maxReplies);
+
+  for (const c of candidates.slice(0, maxReplies)) {
+    const handled = await handleReply(deps, c, result).catch((e) => {
+      result.errors.push(`Reply from ${c.guest.guest_id}: ${short(e)}`);
+      return false;
+    });
+    if (!handled) result.waiting++;
+  }
+}
+
+/** True if the reply is fully handled (applied or logged); false if it must be retried. */
+async function handleReply(deps: TickDeps, c: Candidate, result: TickResult): Promise<boolean> {
+  const { meta, run, guest } = c;
+  const full = await deps.inbox.getFull(meta.id);
+  const text = extractNewText(full.text);
+  const state: GuestState = { status: guest.status, clarifications_sent: guest.clarifications_sent };
+  const facts = { receivedAt: meta.receivedAt, windowClosesAt: run.window_closes_at, optOut: isOptOut(text) };
+
+  let d = decide(state, facts, null);
+  if (d.action === "needs_label") {
+    if (!deps.interpreter) {
+      result.errors.push("Gemini is not set up (GEMINI_API_KEY), so replies are waiting.");
+      return false;
+    }
+    let label;
+    try {
+      label = await deps.interpreter.interpret(text, { eventName: run.name });
+    } catch (e) {
+      result.errors.push(`Reply from ${guest.guest_id}: ${short(e)}`);
+      return false;
+    }
+    d = decide(state, facts, label);
+  }
+
+  if (d.action === "ignore") {
+    await deps.store.recordSeen({
+      gmailId: meta.id,
+      kind: d.reason === "late" ? "LATE" : "AFTER_FINAL",
+      receivedAt: meta.receivedAt,
+      eventPk: run.eventPk,
+      guestPk: guest.pk,
+      from: meta.from,
+      subject: meta.subject,
+      body: text,
+    });
+    result.replies_ignored++;
+    return true;
+  }
+  if (d.action !== "update") return false;
+
+  // Send first: if the email fails, nothing is saved and the reply is retried next tick.
+  let clarification = null;
+  if (d.send === "CLARIFICATION") {
+    const email = clarificationEmail({ event_id: run.event_id, event_name: run.name }, guest, run.window_closes_at);
+    const { messageId } = await deps.mailer.send({ to: guest.email, ...email });
+    clarification = { messageId, to: guest.email, subject: email.subject, text: email.text, at: deps.now() };
+    result.clarifications_sent++;
+  }
+
+  await deps.store.applyReply({
+    guestPk: guest.pk,
+    status: d.status,
+    opted_out: d.opted_out,
+    plus_ones: d.plus_ones,
+    dietary: d.dietary,
+    dietary_other: d.dietary_other,
+    replied_at: d.replied_at,
+    clarifications_sent: d.clarifications_sent,
+    reply: { gmailId: meta.id, from: meta.from, subject: meta.subject, body: text, receivedAt: meta.receivedAt },
+    clarification,
+  });
+
+  // Later replies from the same guest in this tick see the new state.
+  guest.status = d.status;
+  guest.clarifications_sent = d.clarifications_sent;
+  result.replies_processed++;
+  return true;
+}

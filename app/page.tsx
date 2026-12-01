@@ -1,4 +1,5 @@
 import UploadForm from "./UploadForm";
+import StatusBoard from "./StatusBoard";
 
 /** Static page: no data fetching, no server call on load. */
 export default function Home() {
@@ -23,6 +24,8 @@ export default function Home() {
         </p>
         <UploadForm />
       </section>
+
+      <StatusBoard />
     </main>
   );
 }

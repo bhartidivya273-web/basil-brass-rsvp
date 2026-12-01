@@ -143,3 +143,50 @@ button:disabled {
 .msg .warnings {
   color: var(--warn);
 }
+
+.board {
+  margin-top: 20px;
+}
+
+.board-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.board-head h2 {
+  margin: 0;
+}
+
+.board-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+button.secondary {
+  color: var(--basil);
+  background: transparent;
+  border: 1px solid var(--line);
+}
+
+.lines {
+  margin: 0;
+  padding: 14px 16px;
+  background: var(--bg);
+  border-radius: 8px;
+  font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.tick {
+  margin: 12px 0 0;
+}
+
+.warn {
+  color: var(--warn);
+}

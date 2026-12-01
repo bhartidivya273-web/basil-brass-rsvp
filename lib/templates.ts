@@ -36,7 +36,11 @@ function firstName(name: string): string {
   return name.trim().split(/\s+/)[0] || name;
 }
 
-export function invitationEmail(event: EventInfo, guest: GuestRow, replyBy: Date): EmailContent {
+export function invitationEmail(
+  event: Pick<EventInfo, "event_id" | "event_name">,
+  guest: Pick<GuestRow, "name">,
+  replyBy: Date,
+): EmailContent {
   return {
     subject: `${subjectTag(event.event_id)} You're invited: ${event.event_name}. Will you join us?`,
     text: [

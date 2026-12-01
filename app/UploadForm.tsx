@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { UploadResult } from "@/lib/types";
+import { UPLOADED_EVENT } from "./StatusBoard";
 
 type State =
   | { kind: "idle" }
@@ -23,6 +24,7 @@ export default function UploadForm() {
       const res = await fetch("/api/upload", { method: "POST", body: new FormData(e.currentTarget) });
       const result = (await res.json()) as UploadResult;
       setState({ kind: "done", result });
+      if (result.ok) window.dispatchEvent(new Event(UPLOADED_EVENT));
     } catch {
       setState({ kind: "failed", message: "Could not reach the server. Please try again." });
     }
