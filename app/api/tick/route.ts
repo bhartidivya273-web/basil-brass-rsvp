@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { after } from "next/server";
 import { realTickDeps } from "@/lib/deps";
 import { runTick } from "@/lib/tickFlow";
 
@@ -27,11 +28,20 @@ async function handle(req: Request): Promise<Response> {
     if (!deps) {
       return Response.json({ ok: true, ran: false, skipped: "Email or database settings are missing.", errors: [] });
     }
-    const result = await runTick({
-      ...deps,
-      now: () => new Date(),
-      minGapMs: hasCronSecret(req) ? 0 : PUBLIC_MIN_GAP_MS,
-    });
+    if (hasCronSecret(req)) {
+      // cron-job.org gives up after 30 s, but a check can take longer (Gemini). Answer at once and
+      // keep working after the response; maxDuration still caps the whole run.
+      after(async () => {
+        const result = await runTick({ ...deps, now: () => new Date(), minGapMs: 0 });
+        console.log(
+          `tick ran=${result.ran} replies=${result.replies_processed} waiting=${result.waiting} ` +
+            `reminders=${result.reminders_sent} closed=${result.closed.join(",")} final=${result.final_sent.join(",")} ` +
+            `errors=${result.errors.length}`,
+        );
+      });
+      return Response.json({ ok: true, accepted: true });
+    }
+    const result = await runTick({ ...deps, now: () => new Date(), minGapMs: PUBLIC_MIN_GAP_MS });
     return Response.json(result);
   } catch {
     return Response.json({ ok: false, ran: false, errors: ["The check failed unexpectedly. It will run again."] });
