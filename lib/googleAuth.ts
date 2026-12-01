@@ -20,6 +20,20 @@ export async function describeGoogleFailure(res: Response): Promise<string> {
   return res.statusText || "no details";
 }
 
+/**
+ * Can we sign in to Google right now? "ok", or a short secret-free reason
+ * (e.g. "revoked: invalid_grant ..."), so a broken token shows up on the status page, not on grading day.
+ */
+export async function checkSignIn(auth: GoogleAuth): Promise<string> {
+  try {
+    await auth.accessToken();
+    return "ok";
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return /invalid_grant/.test(msg) ? `revoked: ${msg}` : `failed: ${msg}`;
+  }
+}
+
 export function createGoogleAuth(cfg: GoogleAuthConfig, opts: AuthOptions = {}): GoogleAuth {
   const doFetch = opts.fetch ?? fetch;
   const now = opts.now ?? Date.now;
