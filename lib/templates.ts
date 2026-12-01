@@ -36,6 +36,12 @@ function firstName(name: string): string {
   return name.trim().split(/\s+/)[0] || name;
 }
 
+const THREE_QUESTIONS = [
+  "1. Are you coming?",
+  "2. Are you bringing anyone? If so, how many people?",
+  "3. Do you or anyone you bring have any dietary requirements?",
+];
+
 export function invitationEmail(
   event: Pick<EventInfo, "event_id" | "event_name">,
   guest: Pick<GuestRow, "name">,
@@ -49,13 +55,118 @@ export function invitationEmail(
       `You're invited to ${event.event_name}, organised by Basil & Brass Events.`,
       "",
       "Please reply to this email in your own words and tell us:",
-      "1. Are you coming?",
-      "2. Are you bringing anyone? If so, how many people?",
-      "3. Do you or anyone you bring have any dietary requirements?",
+      ...THREE_QUESTIONS,
       "",
       `Please reply by ${formatIst(replyBy)}.`,
       "",
       SIGN_OFF,
+    ].join("\n"),
+  };
+}
+
+/** At most 2 per guest, only before the window closes (spec 6.2 and 15). */
+export function reminderEmail(
+  event: Pick<EventInfo, "event_id" | "event_name">,
+  guest: Pick<GuestRow, "name">,
+  replyBy: Date,
+): EmailContent {
+  return {
+    subject: `${subjectTag(event.event_id)} Reminder: are you joining us at ${event.event_name}?`,
+    text: [
+      `Dear ${firstName(guest.name)},`,
+      "",
+      `A quick reminder about ${event.event_name}. We haven't heard from you yet.`,
+      "",
+      "Just reply to this email in your own words and tell us:",
+      ...THREE_QUESTIONS,
+      "",
+      `Please reply by ${formatIst(replyBy)}.`,
+      "",
+      SIGN_OFF,
+    ].join("\n"),
+  };
+}
+
+function describeSeatDiet(reqs: string[]): string {
+  return reqs.length ? reqs.join(", ") : "none";
+}
+
+/** Sent at window close to every ATTENDING guest (spec 7, decision 10). */
+export function confirmationEmail(
+  event: Pick<EventInfo, "event_id" | "event_name">,
+  guest: Pick<GuestRow, "name">,
+  seats: number,
+  dietary: { guest: string[]; plus_ones: string[][] },
+): EmailContent {
+  const others = Math.max(0, seats - 1);
+  const who = others === 0 ? "just you" : `you and ${others} ${others === 1 ? "guest" : "guests"}`;
+  const dietLines =
+    others === 0
+      ? [`- You: ${describeSeatDiet(dietary.guest)}`]
+      : [
+          `- You: ${describeSeatDiet(dietary.guest)}`,
+          ...Array.from({ length: others }, (_, i) => `- Guest ${i + 1}: ${describeSeatDiet(dietary.plus_ones[i] ?? [])}`),
+        ];
+  return {
+    subject: `${subjectTag(event.event_id)} You're confirmed for ${event.event_name}`,
+    text: [
+      `Dear ${firstName(guest.name)},`,
+      "",
+      `You're confirmed for ${event.event_name}.`,
+      "",
+      `Seats reserved: ${seats} (${who}).`,
+      "Dietary requirements we recorded:",
+      ...dietLines,
+      "",
+      "No further action is needed. We look forward to seeing you.",
+      "",
+      SIGN_OFF,
+    ].join("\n"),
+  };
+}
+
+/** Sent at window close to every WAITLISTED guest. Says "waitlist" plainly and promises nothing (spec 7, 15). */
+export function waitlistEmail(
+  event: Pick<EventInfo, "event_id" | "event_name">,
+  guest: Pick<GuestRow, "name">,
+): EmailContent {
+  return {
+    subject: `${subjectTag(event.event_id)} You're on the waitlist for ${event.event_name}`,
+    text: [
+      `Dear ${firstName(guest.name)},`,
+      "",
+      "Thank you for your reply.",
+      "",
+      `You are on the waitlist for ${event.event_name}. We do not currently have a seat for you.`,
+      "",
+      "We will contact you only if a seat becomes available and the host decides to offer it to you. You don't need to do anything for now.",
+      "",
+      SIGN_OFF,
+    ].join("\n"),
+  };
+}
+
+/** To the host, one per silent VIP, at window close, before the Final headcount (spec 9.2). */
+export function escalationEmail(
+  event: Pick<EventInfo, "event_id" | "event_name">,
+  guest: Pick<GuestRow, "guest_id" | "name" | "email">,
+  closedAt: Date,
+): EmailContent {
+  return {
+    subject: `${subjectTag(event.event_id)} ESCALATION [${guest.guest_id}]`,
+    text: [
+      `VIP guest ${guest.guest_id} never replied to the invitation for ${event.event_name}.`,
+      "",
+      `Guest ID: ${guest.guest_id}`,
+      `Name: ${guest.name}`,
+      `Email: ${guest.email}`,
+      "",
+      `The RSVP window closed at ${formatIst(closedAt)} with no reply from this guest.`,
+      `They are not counted in the final headcount (${guest.guest_id} | NO_REPLY | 0).`,
+      "",
+      "It is your call whether to hold a seat for them. We will not email them again.",
+      "",
+      "Basil & Brass RSVP",
     ].join("\n"),
   };
 }
