@@ -82,6 +82,29 @@ describe("sqlStore", () => {
     ]);
   });
 
+  it("snapshot: empty database, then the newest unreplaced run in file order, with no names or emails", async () => {
+    expect(await store.latestSnapshot()).toEqual({ event: null, guests: [] });
+    await store.createRun(event, guests, T0);
+    const second = await store.createRun(event, guests, T0);
+    await store.recordInviteSent(second.guests[1].pk, T0, {
+      eventPk: second.eventPk,
+      guestPk: second.guests[1].pk,
+      kind: "INVITATION",
+      to: "arjun@example.com",
+      subject: "s",
+      text: "t",
+      messageId: null,
+    });
+    const snap = await store.latestSnapshot();
+    expect(snap.event).toMatchObject({ event_id: "EV-01", status: "RUNNING", capacity: 60 });
+    expect(snap.event?.window_closes_at).toBe("2026-12-01T10:15:00.000Z");
+    expect(snap.guests).toEqual([
+      { guest_id: "G001", status: "INVITED", seats: 0, invited: false },
+      { guest_id: "G002", status: "INVITED", seats: 0, invited: true },
+    ]);
+    expect(JSON.stringify(snap)).not.toMatch(/@|Neha|Arjun/);
+  });
+
   it("logs a host email with no event", async () => {
     await store.logOutgoing({
       eventPk: null,

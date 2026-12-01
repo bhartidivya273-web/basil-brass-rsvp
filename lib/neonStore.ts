@@ -69,13 +69,15 @@ const SCHEMA = [
 /** Runs one parameterised SQL statement and returns its rows. */
 export type QueryFn = (text: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 
-export function neonStore(url: string): Store & { ensureSchema(): Promise<void> } {
+export type SqlStore = Store & { ensureSchema(): Promise<void>; latestSnapshot(): Promise<StatusSnapshot> };
+
+export function neonStore(url: string): SqlStore {
   const sql: NeonQueryFunction<false, false> = neon(url);
   return sqlStore((text, params) => sql.query(text, params) as Promise<Record<string, unknown>[]>);
 }
 
 /** The store, on top of any Postgres query function (Neon in production, PGlite in tests). */
-export function sqlStore(query: QueryFn): Store & { ensureSchema(): Promise<void> } {
+export function sqlStore(query: QueryFn): SqlStore {
   const sql = { query };
   let ready: Promise<void> | null = null;
 
@@ -156,5 +158,53 @@ export function sqlStore(query: QueryFn): Store & { ensureSchema(): Promise<void
         [log.eventPk, log.guestPk, log.kind, log.messageId, log.to, log.subject, log.text],
       );
     },
+
+    /**
+     * The newest event that hasn't been replaced, with one line per guest in file order.
+     * Public, so it carries no names or email addresses.
+     */
+    async latestSnapshot(): Promise<StatusSnapshot> {
+      await ensureSchema();
+      const [ev] = await sql.query(
+        `SELECT id, event_id, name, status, capacity, t0, window_closes_at, final_sent
+         FROM events WHERE status <> 'REPLACED' ORDER BY created_at DESC, id DESC LIMIT 1`,
+      );
+      if (!ev) return { event: null, guests: [] };
+      const rows = await sql.query(
+        `SELECT guest_id, status, seats, invite_sent_at IS NOT NULL AS invited
+         FROM guests WHERE event_pk = $1 ORDER BY position`,
+        [ev.id],
+      );
+      return {
+        event: {
+          event_id: String(ev.event_id),
+          name: String(ev.name),
+          status: String(ev.status),
+          capacity: Number(ev.capacity),
+          t0: new Date(ev.t0 as string).toISOString(),
+          window_closes_at: new Date(ev.window_closes_at as string).toISOString(),
+          final_sent: Boolean(ev.final_sent),
+        },
+        guests: rows.map((r) => ({
+          guest_id: String(r.guest_id),
+          status: String(r.status),
+          seats: Number(r.seats),
+          invited: Boolean(r.invited),
+        })),
+      };
+    },
   };
 }
+
+export type StatusSnapshot = {
+  event: {
+    event_id: string;
+    name: string;
+    status: string;
+    capacity: number;
+    t0: string;
+    window_closes_at: string;
+    final_sent: boolean;
+  } | null;
+  guests: { guest_id: string; status: string; seats: number; invited: boolean }[];
+};
