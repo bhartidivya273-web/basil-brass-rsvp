@@ -6,6 +6,22 @@ The host uploads one Excel guest list. The system emails every guest, reads thei
 - **Repo:** https://github.com/bhartidivya273-web/basil-brass-rsvp (Vercel auto-deploys from `main`)
 - **Spec:** [BUILD_SPEC.md](BUILD_SPEC.md) · **Decisions:** [DECISIONS.md](DECISIONS.md)
 
+## How it works
+
+1. **Upload** (`/` or `POST /api/upload`): the whole file is validated first. A bad file gets every problem listed on screen and emailed to the host (when a host email can be read); guests get nothing. A good file is saved and every guest is invited (`[EV-xx] You're invited: …`).
+2. **Every 2 minutes** cron-job.org calls `/api/tick`, which: retries any queued invitation; reads new replies from the Gmail inbox; has Gemini label each reply (accept / decline / unsubscribe / unclear, plus-ones, diets); applies the rules in code (one clarifying email at most, opt-outs and decliners never emailed again); sends reminders (2 at most, never after close).
+3. **At window close** it seats guests (VIP parties first, then by reply time, whole parties only, never over capacity), emails the host one `ESCALATION [Gxxx]` per silent VIP, then the **Final headcount**, then confirmation or waitlist emails to guests who accepted.
+
+The AI never writes an email or decides a status. Every email comes from `lib/templates.ts`; every rule is a pure, tested function (`lib/parseWorkbook.ts`, `lib/decide.ts`, `lib/allocate.ts`, `lib/close.ts`, `lib/headcount.ts`).
+
+## Status (2026-12-01)
+
+- Live and verified: upload and validation, invitations, reply reading with Gemini, clarification, opt-out, reminders, close, VIP escalation, Final headcount, cron every 2 minutes.
+- 251 automated tests (`npm test`), including the exact Final headcount format and every validation error.
+- Demo script: [DEMO_SCRIPT.md](DEMO_SCRIPT.md). Decisions and assumptions: [DECISIONS.md](DECISIONS.md).
+
+Do **not** upload the files in `fixtures/` or `public/template.xlsx` to the live site unless you want real emails sent to the `example.com` addresses inside them.
+
 ## Run locally
 
 Needs Node.js 20 or later.

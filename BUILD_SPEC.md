@@ -420,18 +420,18 @@ Professional, warm, short, plain text. No jargon, no exaggerated promises. Each 
 
 ## 16. Definition of done (acceptance checklist)
 
-- [ ] Public Vercel production URL returns 200, no login, no console errors (A, G)
-- [ ] Public GitHub repo, full code, no secrets, same commit as Vercel (F, G)
-- [ ] Uploading the exact template never produces a 500 (B)
-- [ ] Every bad-file case: clear message on screen, host emailed when possible, zero guest emails (D)
-- [ ] All guest emails start with `[EV-xx]`; host emails exactly as in section 9 (C)
-- [ ] Final headcount: one email, guest lines in file order, correct total, dietary counts with zeros (C)
-- [ ] Total headcount never exceeds capacity; VIPs seated first; waitlist emails say "waitlist" (C)
-- [ ] Silent VIP: separate `ESCALATION [Gxxx]` email; VIP not counted (C)
-- [ ] Max 2 reminders, max 1 clarification; decliners and opt-outs never emailed again (D)
-- [ ] No caterer email, field or code path anywhere in the repo
-- [ ] Unit tests pass for all pure functions in section 11
-- [ ] Full rehearsal run with real inboxes completed and recorded for the demo (E)
+- [x] Public Vercel production URL returns 200, no login, no console errors (A, G)
+- [x] Public GitHub repo, full code, no secrets, same commit as Vercel (F, G)
+- [x] Uploading the exact template never produces a 500 (B)
+- [x] Every bad-file case: clear message on screen, host emailed when possible, zero guest emails (D)
+- [x] All guest emails start with `[EV-xx]`; host emails exactly as in section 9 (C)
+- [x] Final headcount: one email, guest lines in file order, correct total, dietary counts with zeros (C)
+- [x] Total headcount never exceeds capacity; VIPs seated first; waitlist emails say "waitlist" (C)
+- [x] Silent VIP: separate `ESCALATION [Gxxx]` email; VIP not counted (C)
+- [x] Max 2 reminders, max 1 clarification; decliners and opt-outs never emailed again (D)
+- [x] No caterer email, field or code path anywhere in the repo
+- [x] Unit tests pass for all pure functions in section 11
+- [ ] Full rehearsal run with real inboxes completed and recorded for the demo (E) — partly done live (reminders, opt-out, clarification, close, escalation, Final headcount); the full 9-guest run and the recording are Divya's
 
 ---
 
