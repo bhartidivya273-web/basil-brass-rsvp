@@ -264,7 +264,7 @@ One Next.js app on Vercel, one Gmail account, one Neon Postgres database (via Ve
 Upload path:  Host -> POST /api/upload (.xlsx) -> parse + validate whole file
               -> save event + guests -> send invitations (Gmail API) -> JSON result
 Loop (every 2 min): cron-job.org -> GET /api/tick (secret header)
-              -> lock -> read new replies (IMAP) -> Gemini labels -> decide()
+              -> lock -> read new replies (Gmail API) -> Gemini labels -> decide()
               -> send reminders / clarifications -> if window closed:
                  allocate(), confirmations, waitlist, escalations, Final headcount -> unlock
 ```
@@ -295,7 +295,7 @@ One active event at a time is enough. If a second file is uploaded with a new ev
 
 - **Every email must be sent from code-owned templates.** The model never writes email text and never decides a status.
 - **Never mark an email as sent unless the send succeeded.** On failure, leave it pending and retry next tick.
-- **Idempotent:** a message is processed once (track IMAP UID / Message-ID). A tick that re-runs must not double-send.
+- **Idempotent:** a message is processed once (track the Gmail message ID / Message-ID). A tick that re-runs must not double-send.
 - **Overlap lock:** if a tick is already running, the next one exits immediately.
 - **Never email:** DECLINED guests, opt-outs, guests after a bad file, anyone outside the uploaded list, or any caterer.
 - **Never 500:** wrap every route in try/catch and return a JSON error.
@@ -343,7 +343,7 @@ Use Vitest. Required tests: every status transition, one-clarification-only, max
 
 **Step 3: Send invitations.** Gmail API sending, database rows saved, every subject starts with `[EV-xx]`. Host-error email on bad file (only when a valid host email exists).
 
-**Step 4: Read replies.** `/api/tick` reads the inbox over IMAP, Gemini labels, `decide()` applies the rules. Unit tests for all rules.
+**Step 4: Read replies.** `/api/tick` reads the inbox through the Gmail API, Gemini labels, `decide()` applies the rules. Unit tests for all rules.
 
 **Step 5: Clock and close.** Set up cron-job.org (every 2 minutes). Reminders (max 2), clarification (max 1), window close, `allocate()`, confirmations, waitlist emails, VIP escalations, Final headcount.
 
