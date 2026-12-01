@@ -56,6 +56,29 @@ export function invitationEmail(event: EventInfo, guest: GuestRow, replyBy: Date
   };
 }
 
+/** Sent at most once per guest, for a "maybe" or otherwise unclear reply (spec 6.3 and 15). */
+export function clarificationEmail(
+  event: Pick<EventInfo, "event_id" | "event_name">,
+  guest: Pick<GuestRow, "name">,
+  replyBy: Date,
+): EmailContent {
+  return {
+    subject: `${subjectTag(event.event_id)} Quick check: are you coming to ${event.event_name}?`,
+    text: [
+      `Dear ${firstName(guest.name)},`,
+      "",
+      "Thanks for your note. We weren't sure if you're coming.",
+      "Could you reply with a simple yes or no?",
+      "",
+      "If yes, please also tell us how many people you're bringing (if any), and any dietary requirements.",
+      "",
+      `This is the last time we'll ask. Please reply by ${formatIst(replyBy)}.`,
+      "",
+      SIGN_OFF,
+    ].join("\n"),
+  };
+}
+
 export function uploadProblemEmail(eventId: string | null, errors: string[]): EmailContent {
   return {
     subject: `${subjectTag(eventId)} Upload problem: no emails were sent to guests`,

@@ -53,6 +53,7 @@ describe("buildRawMessage", () => {
     expect(headerOf(mime, "Subject")).toBe("[EV-01] Final headcount");
     expect(headerOf(mime, "MIME-Version")).toBe("1.0");
     expect(headerOf(mime, "Content-Type")).toBe("text/plain; charset=UTF-8");
+    expect(headerOf(mime, "X-Basil-Brass")).toBe("1");
     const body = mime.split("\r\n\r\n")[1];
     expect(Buffer.from(body.replace(/\r\n/g, ""), "base64").toString("utf8")).toBe(
       "G001 | ATTENDING | 2\nG002 | DECLINED | 0",
