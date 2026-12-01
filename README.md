@@ -35,8 +35,7 @@ Set these in Vercel (Project → Settings → Environment Variables) and in a lo
 |---|---|
 | `GMAIL_USER` | Sending Gmail address |
 | `GMAIL_APP_PASSWORD` | Gmail app password (needs 2-step verification) |
-| `SUPABASE_URL` | Supabase project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key (server only) |
+| `DATABASE_URL` | Neon Postgres connection string. Set automatically when Neon is connected in Vercel → Storage |
 | `GEMINI_API_KEY` | Gemini API key for reading guest replies |
 | `CRON_SECRET` | Shared secret that cron-job.org sends to `/api/tick` |
 

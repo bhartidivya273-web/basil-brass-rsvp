@@ -52,7 +52,7 @@ Any wrong, private or login-walled link scores 0. UI polish earns nothing from t
 | Excel parsing | `xlsx` (SheetJS) | Reads both sheets in a few lines |
 | Sending email | Gmail + app password via `nodemailer` | Sends to any address with no owned domain |
 | Reading replies | Same Gmail via IMAP (`imapflow`) | No webhooks or domain setup |
-| State | Supabase (Postgres) | Ticks are stateless; state must persist |
+| State | Neon Postgres, created from Vercel Storage (was Supabase; switched 2026-12-01, approved by Divya) | Ticks are stateless; state must persist. Neon wakes itself on the next request, so it never stays paused like a free Supabase project |
 | Reply understanding | Gemini Flash, JSON output only | Guests write freely; regex alone misses replies |
 | Clock | cron-job.org calls `/api/tick` every 2 minutes | Vercel Hobby cron runs once a day only |
 
@@ -258,7 +258,7 @@ Normalise whatever guests write into a fixed list so counts are consistent. Star
 
 ## 11. Architecture
 
-One Next.js app on Vercel, one Gmail account, one Supabase project, one external pinger.
+One Next.js app on Vercel, one Gmail account, one Neon Postgres database (via Vercel), one external pinger.
 
 ```
 Upload path:  Host -> POST /api/upload (.xlsx) -> parse + validate whole file
@@ -282,7 +282,7 @@ Loop (every 2 min): cron-job.org -> GET /api/tick (secret header)
 
 The page also shows, below the upload, a **status board** that prints each guest exactly as the Final headcount will (`G001 | ATTENDING | 2`), plus a "Check replies now" button that calls `/api/tick`.
 
-### Supabase tables (minimum)
+### Database tables (minimum, Neon Postgres; created by the app itself with `CREATE TABLE IF NOT EXISTS`)
 
 - `events`: id, event_id (text, unique), name, capacity, host_email, reminder_after_min, window_close_min, t0, window_closes_at, status (`RUNNING` | `CLOSED`), final_sent (bool), created_at.
 - `guests`: id, event_id, guest_id, name, email, is_vip, status, plus_ones, dietary (jsonb), dietary_raw (text), seats, reminders_sent, clarifications_sent, last_email_at, replied_at, escalated (bool), position (file order).
@@ -300,7 +300,7 @@ One active event at a time is enough. If a second file is uploaded with a new ev
 - **Never email:** DECLINED guests, opt-outs, guests after a bad file, anyone outside the uploaded list, or any caterer.
 - **Never 500:** wrap every route in try/catch and return a JSON error.
 - Plain-text emails only, no links, low volume, to avoid Gmail spam filtering.
-- Keep Supabase awake: every tick reads the database (free projects pause after a week idle). Check it the day before submission.
+- Every tick reads the database. Neon suspends when idle but wakes on the next query by itself. Still check it the day before submission.
 - Process max 10 replies per tick to stay inside the Vercel function limit.
 - Rate-limit sends (small delay between emails) to stay within Gmail limits.
 - Secrets only in environment variables. `.env.example` lists names only:
@@ -308,8 +308,7 @@ One active event at a time is enough. If a second file is uploaded with a new ev
 ```
 GMAIL_USER=
 GMAIL_APP_PASSWORD=
-SUPABASE_URL=
-SUPABASE_SERVICE_ROLE_KEY=
+DATABASE_URL=
 GEMINI_API_KEY=
 CRON_SECRET=
 ```
@@ -340,7 +339,7 @@ Use Vitest. Required tests: every status transition, one-clarification-only, max
 
 **Step 2: D, then B.** Parse and validate the .xlsx; show errors on the page; `POST /api/upload` returns JSON. No email yet. Build the template file and one bad copy per row in the validation table. Unit tests for parser and validation.
 
-**Step 3: Send invitations.** Gmail sending via nodemailer, Supabase rows saved, every subject starts with `[EV-xx]`. Host-error email on bad file (only when a valid host email exists).
+**Step 3: Send invitations.** Gmail sending via nodemailer, database rows saved, every subject starts with `[EV-xx]`. Host-error email on bad file (only when a valid host email exists).
 
 **Step 4: Read replies.** `/api/tick` reads the inbox over IMAP, Gemini labels, `decide()` applies the rules. Unit tests for all rules.
 
@@ -350,7 +349,7 @@ Use Vitest. Required tests: every status transition, one-clarification-only, max
 
 **Step 7: E.** Divya records the demo from the rehearsal with short timers, in her own voice. Help her script it (separate file if asked).
 
-Account setup needed from Divya (guide her step by step when you reach each one): a **new Gmail account** with 2-step verification and an app password, a **Supabase project**, a **Gemini API key**, a **GitHub account**, a **Vercel account**, a **cron-job.org account**.
+Account setup needed from Divya (guide her step by step when you reach each one): a **new Gmail account** with 2-step verification and an app password, a **Neon database** (Vercel → Storage → Neon), a **Gemini API key**, a **GitHub account**, a **Vercel account**, a **cron-job.org account**.
 
 ---
 
@@ -376,7 +375,7 @@ These are with the faculty. Build with the default, keep it easy to change.
 | # | Question | Decision |
 |---|---|---|
 | 1 | Rubric | Same A to G rubric as the Glowleaf reference |
-| 2 | Stack | Next.js + Vercel, Gmail, Supabase, Gemini, cron-job.org |
+| 2 | Stack | Next.js + Vercel, Gmail, Neon Postgres via Vercel (was Supabase; changed by Divya 2026-12-01), Gemini, cron-job.org |
 | 3 | Who builds | Claude builds; asks Divya for approval where needed |
 | 4 | Still unclear after one clarifying email | DECLINED, no more emails |
 | 5 | Guest asks to be left alone | DECLINED, no more emails |
