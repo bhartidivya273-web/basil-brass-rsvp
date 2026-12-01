@@ -99,8 +99,8 @@ describe("sqlStore", () => {
     expect(snap.event).toMatchObject({ event_id: "EV-01", status: "RUNNING", capacity: 60 });
     expect(snap.event?.window_closes_at).toBe("2026-12-01T10:15:00.000Z");
     expect(snap.guests).toEqual([
-      { guest_id: "G001", status: "INVITED", seats: 0, invited: false },
-      { guest_id: "G002", status: "INVITED", seats: 0, invited: true },
+      { guest_id: "G001", status: "INVITED", seats: 0, invited: false, vip: true, plus_ones: 0, dietary: { guest: [], plus_ones: [] } },
+      { guest_id: "G002", status: "INVITED", seats: 0, invited: true, vip: false, plus_ones: 0, dietary: { guest: [], plus_ones: [] } },
     ]);
     expect(JSON.stringify(snap)).not.toMatch(/@|Neha|Arjun/);
   });

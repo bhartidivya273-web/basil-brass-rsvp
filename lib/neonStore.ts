@@ -374,7 +374,7 @@ export function sqlStore(query: QueryFn): SqlStore {
       );
       if (!ev) return { event: null, guests: [] };
       const rows = await sql.query(
-        `SELECT guest_id, status, seats, invite_sent_at IS NOT NULL AS invited
+        `SELECT guest_id, status, seats, invite_sent_at IS NOT NULL AS invited, is_vip, plus_ones, dietary
          FROM guests WHERE event_pk = $1 ORDER BY position`,
         [ev.id],
       );
@@ -393,6 +393,9 @@ export function sqlStore(query: QueryFn): SqlStore {
           status: String(r.status),
           seats: Number(r.seats),
           invited: Boolean(r.invited),
+          vip: Boolean(r.is_vip),
+          plus_ones: Number(r.plus_ones),
+          dietary: parseStoredDietary(r.dietary),
         })),
       };
     },
@@ -409,5 +412,13 @@ export type StatusSnapshot = {
     window_closes_at: string;
     final_sent: boolean;
   } | null;
-  guests: { guest_id: string; status: string; seats: number; invited: boolean }[];
+  guests: {
+    guest_id: string;
+    status: string;
+    seats: number;
+    invited: boolean;
+    vip: boolean;
+    plus_ones: number;
+    dietary: { guest: string[]; plus_ones: string[][] };
+  }[];
 };

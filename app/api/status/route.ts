@@ -1,6 +1,7 @@
 import { configStatus, gmailConfig } from "@/lib/deps";
 import { checkSignIn, createGoogleAuth } from "@/lib/googleAuth";
 import { neonStore, type StatusSnapshot } from "@/lib/neonStore";
+import { hostSummary } from "@/lib/hostSummary";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +37,8 @@ export async function GET(): Promise<Response> {
     gmail_signin,
     event: snapshot.event,
     lines: snapshot.guests.map((g) => `${g.guest_id} | ${g.status} | ${g.seats}`),
+    // Public page: guest IDs, statuses, party sizes and diets only; never names, emails or reply text.
+    summary: snapshot.event ? hostSummary(snapshot.event.status, snapshot.event.capacity, snapshot.guests) : null,
     guests: snapshot.guests,
   });
 }
