@@ -11,6 +11,8 @@ export type OutgoingLog = {
   subject: string;
   text: string;
   messageId: string | null;
+  /** Message-ID header of the sent email, for matching replies (In-Reply-To / References). */
+  rfcMessageId?: string | null;
 };
 
 /** A guest as the tick needs it. */
@@ -81,7 +83,14 @@ export type AppliedReply = {
   replied_at: Date;
   clarifications_sent: number;
   reply: { gmailId: string; from: string; subject: string; body: string; receivedAt: Date };
-  clarification: { messageId: string; to: string; subject: string; text: string; at: Date } | null;
+  clarification: {
+    messageId: string;
+    rfcMessageId?: string | null;
+    to: string;
+    subject: string;
+    text: string;
+    at: Date;
+  } | null;
 };
 
 /** Everything the tick needs from the database. */
@@ -105,6 +114,8 @@ export interface TickStore {
    * Returns false (and changes nothing) if the event was not RUNNING, so a close happens once.
    */
   closeRun(eventPk: number, outcomes: { pk: number; status: string; seats: number }[]): Promise<boolean>;
+  /** Message-ID header → guest, for every email we sent to guests of these events. */
+  outgoingReferences(eventPks: number[]): Promise<Map<string, number>>;
   /** Mark a send as done (reminder count, escalated, close email, final_sent) and log it, in one statement. */
   markSent(effect: SentEffect, at: Date, log: OutgoingLog): Promise<void>;
 }

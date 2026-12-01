@@ -11,7 +11,7 @@ const cfg: GmailConfig = {
 type Call = { url: string; init: RequestInit };
 
 /** A fake fetch: token endpoint and send endpoint, with scripted replies. */
-function fakeFetch(opts: { tokenReplies?: Response[]; sendReplies?: Response[] } = {}) {
+function fakeFetch(opts: { tokenReplies?: Response[]; sendReplies?: Response[]; metaFails?: boolean } = {}) {
   const calls: Call[] = [];
   const tokenReplies = opts.tokenReplies ?? [];
   const sendReplies = opts.sendReplies ?? [];
@@ -26,6 +26,11 @@ function fakeFetch(opts: { tokenReplies?: Response[]; sendReplies?: Response[] }
     }
     if (u === "https://gmail.googleapis.com/gmail/v1/users/me/messages/send") {
       return sendReplies[sendN++] ?? json({ id: `gmail-id-${sendN}` });
+    }
+    if (u.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/messages/gmail-id-")) {
+      if (opts.metaFails) return json({ error: { message: "nope" } }, 500);
+      const id = u.split("/messages/")[1].split("?")[0];
+      return json({ id, payload: { headers: [{ name: "Message-Id", value: ` <${id}@mail.gmail.com> ` }] } });
     }
     throw new Error(`unexpected url ${u}`);
   }) as typeof fetch;
@@ -88,7 +93,7 @@ describe("gmailApiMailer", () => {
     const { fn, calls } = fakeFetch();
     const mailer = gmailApiMailer(cfg, { fetch: fn });
     const res = await mailer.send({ to: "guest@example.com", subject: "[EV-01] Hi", text: "Hello" });
-    expect(res).toEqual({ messageId: "gmail-id-1" });
+    expect(res).toEqual({ messageId: "gmail-id-1", rfcMessageId: "<gmail-id-1@mail.gmail.com>" });
 
     const [tokenCall, sendCall] = calls;
     const form = new URLSearchParams(String(tokenCall.init.body));
@@ -100,6 +105,12 @@ describe("gmailApiMailer", () => {
     });
     expect((sendCall.init.headers as Record<string, string>).Authorization).toBe("Bearer at1");
     expect(headerOf(decodeRaw(sendCall), "To")).toBe("guest@example.com");
+  });
+
+  it("still succeeds, with no Message-ID, if reading the sent message's header fails", async () => {
+    const { fn } = fakeFetch({ metaFails: true });
+    const res = await gmailApiMailer(cfg, { fetch: fn }).send({ to: "g@example.com", subject: "s", text: "t" });
+    expect(res).toEqual({ messageId: "gmail-id-1", rfcMessageId: null });
   });
 
   it("reuses the access token for later sends and refreshes it after it expires", async () => {

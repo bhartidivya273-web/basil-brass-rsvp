@@ -71,6 +71,9 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS messages_message_id_idx ON messages (message_id)`,
   // Step 5 additions.
   `ALTER TABLE guests ADD COLUMN IF NOT EXISTS close_email_sent boolean NOT NULL DEFAULT false`,
+  // Step 6: match replies by the Message-ID they quote.
+  `ALTER TABLE messages ADD COLUMN IF NOT EXISTS rfc_message_id text`,
+  `CREATE INDEX IF NOT EXISTS messages_rfc_message_id_idx ON messages (rfc_message_id)`,
 ];
 
 /** Runs one parameterised SQL statement and returns its rows. */
@@ -154,18 +157,18 @@ export function sqlStore(query: QueryFn): SqlStore {
         `WITH g AS (
            UPDATE guests SET invite_sent_at = $2, last_email_at = $2 WHERE id = $1 RETURNING id
          )
-         INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body, created_at)
-         VALUES ($3, $1, 'OUT', $4, $5, $6, $7, $8, $2)`,
-        [guestPk, at.toISOString(), log.eventPk, log.kind, log.messageId, log.to, log.subject, log.text],
+         INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body, created_at, rfc_message_id)
+         VALUES ($3, $1, 'OUT', $4, $5, $6, $7, $8, $2, $9)`,
+        [guestPk, at.toISOString(), log.eventPk, log.kind, log.messageId, log.to, log.subject, log.text, log.rfcMessageId ?? null],
       );
     },
 
     async logOutgoing(log: OutgoingLog) {
       await ensureSchema();
       await sql.query(
-        `INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body)
-         VALUES ($1, $2, 'OUT', $3, $4, $5, $6, $7)`,
-        [log.eventPk, log.guestPk, log.kind, log.messageId, log.to, log.subject, log.text],
+        `INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body, rfc_message_id)
+         VALUES ($1, $2, 'OUT', $3, $4, $5, $6, $7, $8)`,
+        [log.eventPk, log.guestPk, log.kind, log.messageId, log.to, log.subject, log.text, log.rfcMessageId ?? null],
       );
     },
 
@@ -283,6 +286,17 @@ export function sqlStore(query: QueryFn): SqlStore {
       return Number(rows[0]?.closed) === 1;
     },
 
+    async outgoingReferences(eventPks: number[]) {
+      if (eventPks.length === 0) return new Map<string, number>();
+      const rows = await sql.query(
+        `SELECT rfc_message_id, guest_pk FROM messages
+         WHERE direction = 'OUT' AND guest_pk IS NOT NULL AND rfc_message_id IS NOT NULL
+           AND event_pk = ANY($1::bigint[])`,
+        [eventPks],
+      );
+      return new Map(rows.map((r) => [String(r.rfc_message_id), Number(r.guest_pk)]));
+    },
+
     async markSent(effect: SentEffect, at: Date, log: OutgoingLog) {
       const target =
         effect.kind === "final"
@@ -295,9 +309,9 @@ export function sqlStore(query: QueryFn): SqlStore {
       const id = effect.kind === "final" ? effect.eventPk : effect.guestPk;
       await sql.query(
         `WITH t AS (${target})
-         INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body, created_at)
-         SELECT $3, $4, 'OUT', $5, $6, $7, $8, $9, $2::timestamptz FROM t`,
-        [id, at.toISOString(), log.eventPk, log.guestPk, log.kind, log.messageId, log.to, log.subject, log.text],
+         INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body, created_at, rfc_message_id)
+         SELECT $3, $4, 'OUT', $5, $6, $7, $8, $9, $2::timestamptz, $10 FROM t`,
+        [id, at.toISOString(), log.eventPk, log.guestPk, log.kind, log.messageId, log.to, log.subject, log.text, log.rfcMessageId ?? null],
       );
     },
 
@@ -321,8 +335,8 @@ export function sqlStore(query: QueryFn): SqlStore {
            SELECT g.event_pk, g.id, 'IN', 'REPLY', $10, $11, $12, $13, $14::timestamptz FROM g
            RETURNING id
          )
-         INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body, created_at)
-         SELECT g.event_pk, g.id, 'OUT', 'CLARIFICATION', $15, $16, $17, $18, $9::timestamptz
+         INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body, created_at, rfc_message_id)
+         SELECT g.event_pk, g.id, 'OUT', 'CLARIFICATION', $15, $16, $17, $18, $9::timestamptz, $19
          FROM g WHERE $15::text IS NOT NULL`,
         [
           a.guestPk,
@@ -343,6 +357,7 @@ export function sqlStore(query: QueryFn): SqlStore {
           c ? c.to : null,
           c ? c.subject : null,
           c ? c.text : null,
+          c?.rfcMessageId ?? null,
         ],
       );
     },

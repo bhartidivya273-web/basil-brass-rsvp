@@ -156,6 +156,20 @@ describe("reply matching", () => {
     expect(matchReplyToGuest("Re: [EV-02] hi", "arjun@example.com", runs)).toEqual({ eventPk: 2, guestPk: 22 });
   });
 
+  it("matches by a quoted Message-ID first, whatever the sender address", () => {
+    const toGuest = new Map([["<inv-22@mail.gmail.com>", 22]]);
+    expect(
+      matchReplyToGuest("Re: hello", "someone-else@example.com", runs, {
+        references: ["<unknown@x>", "<inv-22@mail.gmail.com>"],
+        toGuest,
+      }),
+    ).toEqual({ eventPk: 2, guestPk: 22 });
+    // a reference to a guest in no running event falls back to the normal rules
+    expect(
+      matchReplyToGuest("Re: [EV-02] hi", "neha@example.com", runs, { references: ["<x@y>"], toGuest: new Map([["<x@y>", 999]]) }),
+    ).toEqual({ eventPk: 3, guestPk: 31 });
+  });
+
   it("ignores senders in no guest list, even with a valid tag", () => {
     expect(matchReplyToGuest("Re: [EV-01] You're invited", "stranger@example.com", runs)).toBeNull();
   });

@@ -66,6 +66,13 @@ class FakeStore implements TickStore {
     this.closes.push(eventPk);
     return true;
   }
+  async outgoingReferences(eventPks: number[]) {
+    const m = new Map<string, number>();
+    const logs = [...this.invites.map((i) => i.log), ...this.marks.map((x) => x.log)];
+    for (const l of logs) if (l.rfcMessageId && l.guestPk && eventPks.includes(l.eventPk ?? -1)) m.set(l.rfcMessageId, l.guestPk);
+    for (const a of this.applied) if (a.clarification?.rfcMessageId) m.set(a.clarification.rfcMessageId, a.guestPk);
+    return m;
+  }
   marks: { effect: SentEffect; log: OutgoingLog }[] = [];
   async markSent(effect: SentEffect, when: Date, log: OutgoingLog) {
     this.marks.push({ effect, log });
@@ -90,8 +97,8 @@ class FakeStore implements TickStore {
 class FakeInbox implements Inbox {
   msgs = new Map<string, InboxMessage>();
   metaCalls: string[] = [];
-  add(id: string, from: string, subject: string, text: string, receivedAt = at(10), ours = false) {
-    this.msgs.set(id, { id, from, subject, text, receivedAt, ours });
+  add(id: string, from: string, subject: string, text: string, receivedAt = at(10), ours = false, references: string[] = []) {
+    this.msgs.set(id, { id, from, subject, text, receivedAt, ours, references });
   }
   async listSince(after: Date) {
     return [...this.msgs.values()]
@@ -116,7 +123,7 @@ class FakeMailer implements Mailer {
   async send(m: OutgoingEmail) {
     if (this.fail || this.failTo.has(m.to)) throw new Error("send failed");
     this.sent.push(m);
-    return { messageId: `out-${this.sent.length}` };
+    return { messageId: `out-${this.sent.length}`, rfcMessageId: `<rfc-${this.sent.length}@test>` };
   }
 }
 
@@ -591,5 +598,45 @@ describe("runTick: closing the window", () => {
     setup();
     const r = await runTick({ ...deps, now: () => new Date(CLOSES.getTime() - 1000) });
     expect(r.closed).toEqual([]);
+  });
+});
+
+describe("runTick: replies from a different address (e.g. Gmail plus-addressing)", () => {
+  it("matches by the Message-ID the reply quotes, not the sender", async () => {
+    store.runs = [
+      run([
+        { pk: 41, guest_id: "G001", email: "divya+g1@example.com", invited: false },
+        { pk: 42, guest_id: "G002", email: "divya+g2@example.com", invited: false },
+      ]),
+    ];
+    await runTick(deps); // sends both invitations: <rfc-1@test> to G001, <rfc-2@test> to G002
+    expect(mailer.sent.map((m) => m.to)).toEqual(["divya+g1@example.com", "divya+g2@example.com"]);
+
+    // Both replies come from the plain address, which is on no guest list.
+    inbox.add("r1", "Divya <divya@example.com>", "Re: [EV-01] You're invited", "no thanks", at(11), false, ["<rfc-2@test>"]);
+    inbox.add("r2", "divya@example.com", "Re: [EV-01] You're invited", "yes!", at(12), false, ["<rfc-1@test>"]);
+    gemini.answers["no thanks"] = L("decline");
+    gemini.answers["yes!"] = L("accept");
+    await runTick(deps);
+    expect(store.applied.map((a) => [a.guestPk, a.status])).toEqual([
+      [42, "DECLINED"],
+      [41, "ACCEPTED"],
+    ]);
+  });
+
+  it("a reply to a clarification is matched to that guest too", async () => {
+    store.runs = [run([{ pk: 51, guest_id: "G001", email: "divya+g1@example.com" }])];
+    store.invites.push({
+      guestPk: 51,
+      log: { eventPk: 1, guestPk: 51, kind: "INVITATION", to: "divya+g1@example.com", subject: "s", text: "t", messageId: "i1", rfcMessageId: "<inv-51@test>" },
+    });
+    inbox.add("r1", "divya@example.com", "Re: [EV-01] You're invited", "maybe", at(11), false, ["<inv-51@test>"]);
+    gemini.answers["maybe"] = L("unclear");
+    await runTick(deps);
+    const clarRef = store.applied[0].clarification!.rfcMessageId!;
+    inbox.add("r2", "divya@example.com", "Re: [EV-01] Quick check", "yes, just me", at(13), false, [clarRef, "<inv-51@test>"]);
+    gemini.answers["yes, just me"] = L("accept");
+    await runTick(deps);
+    expect(store.applied.map((a) => a.status)).toEqual(["CLARIFYING", "ACCEPTED"]);
   });
 });

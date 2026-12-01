@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { bodyText, gmailInbox } from "@/lib/gmailRead";
+import { bodyText, gmailInbox, parseReferences } from "@/lib/gmailRead";
 
 const cfg = { clientId: "cid", clientSecret: "cs", refreshToken: "rt" };
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64url");
@@ -46,6 +46,14 @@ describe("bodyText", () => {
   });
 });
 
+describe("parseReferences", () => {
+  it("puts In-Reply-To first, then References newest first, without repeats", () => {
+    expect(parseReferences("<c@x>", "<a@x> <b@x> <c@x>")).toEqual(["<c@x>", "<b@x>", "<a@x>"]);
+    expect(parseReferences("", "")).toEqual([]);
+    expect(parseReferences("garbage", "")).toEqual([]);
+  });
+});
+
 describe("gmailInbox", () => {
   it("lists inbox ids after a time, across pages, up to the cap", async () => {
     const { fn, urls } = fake((u) => {
@@ -71,6 +79,8 @@ describe("gmailInbox", () => {
             { name: "From", value: "Neha <neha@example.com>" },
             { name: "Subject", value: "Re: [EV-01] You're invited" },
             { name: "X-Basil-Brass", value: "1" },
+            { name: "In-Reply-To", value: "<b@mail.gmail.com>" },
+            { name: "References", value: "<a@mail.gmail.com>\r\n <b@mail.gmail.com>" },
           ],
         },
       }),
@@ -82,10 +92,11 @@ describe("gmailInbox", () => {
       subject: "Re: [EV-01] You're invited",
       receivedAt: new Date(1796119500000),
       ours: true,
+      references: ["<b@mail.gmail.com>", "<a@mail.gmail.com>"],
     });
     const u = urls.find((x) => x.pathname.endsWith("/m1"))!;
     expect(u.searchParams.get("format")).toBe("metadata");
-    expect(u.searchParams.getAll("metadataHeaders")).toEqual(["From", "Subject", "X-Basil-Brass"]);
+    expect(u.searchParams.getAll("metadataHeaders")).toEqual(["From", "Subject", "X-Basil-Brass", "In-Reply-To", "References"]);
   });
 
   it("reads the full body for a matched reply", async () => {

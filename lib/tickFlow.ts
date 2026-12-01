@@ -141,7 +141,7 @@ async function sendQueuedInvites(deps: TickDeps, runs: ActiveRun[], max: number,
       if (g.invite_sent_at || g.status !== "INVITED" || result.invites_sent >= max) continue;
       const email = invitationEmail({ event_id: run.event_id, event_name: run.name }, g, run.window_closes_at);
       try {
-        const { messageId } = await deps.mailer.send({ to: g.email, ...email });
+        const { messageId, rfcMessageId } = await deps.mailer.send({ to: g.email, ...email });
         result.invites_sent++;
         await deps.store.recordInviteSent(g.pk, deps.now(), {
           eventPk: run.eventPk,
@@ -150,6 +150,7 @@ async function sendQueuedInvites(deps: TickDeps, runs: ActiveRun[], max: number,
           to: g.email,
           ...email,
           messageId,
+          rfcMessageId,
         });
         g.invite_sent_at = deps.now();
         g.last_email_at = deps.now();
@@ -174,6 +175,7 @@ async function processReplies(
   const earliest = new Date(Math.min(...runs.map((r) => r.t0.getTime())) - LOOKBACK_MS);
   const ids = await deps.inbox.listSince(earliest, maxScan);
   const known = await deps.store.knownMessageIds(ids);
+  const toGuest = await deps.store.outgoingReferences(runs.map((r) => r.eventPk));
   const matching = runs.map((r) => ({
     eventPk: r.eventPk,
     event_id: r.event_id,
@@ -200,7 +202,7 @@ async function processReplies(
       await deps.store.recordSeen({ ...seenBase, kind: "BOUNCE" });
       continue;
     }
-    const hit = matchReplyToGuest(meta.subject, meta.from, matching);
+    const hit = matchReplyToGuest(meta.subject, meta.from, matching, { references: meta.references, toGuest });
     if (!hit) {
       // Not a guest of any running event: keep nothing but the id, so we never look again.
       await deps.store.recordSeen({ ...seenBase, kind: "UNKNOWN_SENDER" });
@@ -300,8 +302,15 @@ async function handleReply(deps: TickDeps, c: Candidate, result: TickResult): Pr
   let clarification = null;
   if (d.send === "CLARIFICATION") {
     const email = clarificationEmail({ event_id: run.event_id, event_name: run.name }, guest, run.window_closes_at);
-    const { messageId } = await deps.mailer.send({ to: guest.email, ...email });
-    clarification = { messageId, to: guest.email, subject: email.subject, text: email.text, at: deps.now() };
+    const { messageId, rfcMessageId } = await deps.mailer.send({ to: guest.email, ...email });
+    clarification = {
+      messageId,
+      rfcMessageId,
+      to: guest.email,
+      subject: email.subject,
+      text: email.text,
+      at: deps.now(),
+    };
     result.clarifications_sent++;
   }
 
@@ -335,9 +344,9 @@ async function sendAndMark(
   effect: SentEffect,
   log: Omit<OutgoingLog, "to" | "subject" | "text" | "messageId">,
 ): Promise<void> {
-  const { messageId } = await deps.mailer.send({ to, ...email });
+  const { messageId, rfcMessageId } = await deps.mailer.send({ to, ...email });
   // Only after the send succeeded. A failed send leaves the flag unset, so the next tick retries it.
-  await deps.store.markSent(effect, deps.now(), { ...log, to, ...email, messageId });
+  await deps.store.markSent(effect, deps.now(), { ...log, to, ...email, messageId, rfcMessageId });
 }
 
 async function sendReminders(deps: TickDeps, runs: ActiveRun[], deadline: number, result: TickResult) {

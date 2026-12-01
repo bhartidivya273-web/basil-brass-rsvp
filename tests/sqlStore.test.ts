@@ -271,6 +271,24 @@ describe("sqlStore", () => {
     ]);
   });
 
+  it("outgoingReferences maps each sent Message-ID to its guest, for the given events only", async () => {
+    const run = await store.createRun(event, guests, T0);
+    const other = await store.createRun({ ...event, event_id: "EV-09" }, guests, T0);
+    const log = (eventPk: number, guestPk: number, rfc: string) => ({
+      eventPk, guestPk, kind: "INVITATION" as const, to: "x", subject: "s", text: "t", messageId: rfc + "-id", rfcMessageId: rfc,
+    });
+    await store.recordInviteSent(run.guests[0].pk, T0, log(run.eventPk, run.guests[0].pk, "<a@x>"));
+    await store.markSent({ kind: "reminder", guestPk: run.guests[1].pk }, T0, { ...log(run.eventPk, run.guests[1].pk, "<b@x>"), kind: "REMINDER" });
+    await store.recordInviteSent(other.guests[0].pk, T0, log(other.eventPk, other.guests[0].pk, "<c@x>"));
+    await store.recordInviteSent(run.guests[1].pk, T0, { ...log(run.eventPk, run.guests[1].pk, "x"), rfcMessageId: null });
+    expect(await store.outgoingReferences([run.eventPk])).toEqual(
+      new Map([
+        ["<a@x>", run.guests[0].pk],
+        ["<b@x>", run.guests[1].pk],
+      ]),
+    );
+  });
+
   it("logs a host email with no event", async () => {
     await store.logOutgoing({
       eventPk: null,

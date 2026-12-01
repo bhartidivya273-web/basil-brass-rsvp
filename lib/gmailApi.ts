@@ -64,6 +64,20 @@ export function gmailApiMailer(cfg: GmailConfig, opts: Options = {}): Mailer {
   const doFetch = opts.fetch ?? fetch;
   const auth = opts.auth ?? createGoogleAuth(cfg, opts);
 
+  /** The Message-ID header Gmail gave the sent email, so replies can be matched to it. Null on failure. */
+  async function readMessageIdHeader(id: string): Promise<string | null> {
+    try {
+      const url = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Message-ID`;
+      const res = await doFetch(url, { headers: { Authorization: `Bearer ${await auth.accessToken()}` } });
+      if (!res.ok) return null;
+      const m = (await res.json()) as { payload?: { headers?: { name: string; value: string }[] } };
+      const h = m.payload?.headers?.find((x) => x.name.toLowerCase() === "message-id")?.value?.trim();
+      return h || null;
+    } catch {
+      return null;
+    }
+  }
+
   async function post(raw: string, token: string): Promise<Response> {
     return doFetch(SEND_URL, {
       method: "POST",
@@ -86,7 +100,7 @@ export function gmailApiMailer(cfg: GmailConfig, opts: Options = {}): Mailer {
       if (!res.ok) throw new Error(`Gmail send failed (${res.status}): ${await describeGoogleFailure(res)}`);
       const j = (await res.json()) as { id?: string };
       if (!j.id) throw new Error("Gmail send failed: no message id returned");
-      return { messageId: j.id };
+      return { messageId: j.id, rfcMessageId: await readMessageIdHeader(j.id) };
     },
   };
 }

@@ -43,10 +43,18 @@ export async function handleUpload(bytes: Uint8Array, deps: UploadDeps): Promise
     if (host && deps.mailer) {
       const email = uploadProblemEmail(parsed.reportTo.event_id, parsed.errors);
       try {
-        const { messageId } = await deps.mailer.send({ to: host, ...email });
+        const { messageId, rfcMessageId } = await deps.mailer.send({ to: host, ...email });
         result.warnings.push(MSG_FLOW.hostTold(host));
         await deps.store
-          ?.logOutgoing({ eventPk: null, guestPk: null, kind: "UPLOAD_PROBLEM", to: host, ...email, messageId })
+          ?.logOutgoing({
+            eventPk: null,
+            guestPk: null,
+            kind: "UPLOAD_PROBLEM",
+            to: host,
+            ...email,
+            messageId,
+            rfcMessageId,
+          })
           .catch(() => {});
       } catch {
         result.warnings.push(MSG_FLOW.hostNotTold);
@@ -79,7 +87,7 @@ export async function handleUpload(bytes: Uint8Array, deps: UploadDeps): Promise
       const g = queue.shift()!;
       const email = invitationEmail(event, g, replyBy);
       try {
-        const { messageId } = await mailer.send({ to: g.email, ...email });
+        const { messageId, rfcMessageId } = await mailer.send({ to: g.email, ...email });
         sent++;
         await store
           .recordInviteSent(g.pk, deps.now(), {
@@ -89,6 +97,7 @@ export async function handleUpload(bytes: Uint8Array, deps: UploadDeps): Promise
             to: g.email,
             ...email,
             messageId,
+            rfcMessageId,
           })
           .catch(() => {});
       } catch {

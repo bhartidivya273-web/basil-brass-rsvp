@@ -9,6 +9,8 @@ export type InboxMeta = {
   receivedAt: Date;
   /** Sent by this system (carries our marker header). */
   ours: boolean;
+  /** Message-IDs this message answers (In-Reply-To first, then References, newest first). */
+  references: string[];
 };
 export type InboxMessage = InboxMeta & { text: string };
 
@@ -40,7 +42,14 @@ function toMeta(m: GmailMessage): InboxMeta {
     subject: header(m.payload, "Subject"),
     receivedAt: new Date(Number(m.internalDate ?? 0)),
     ours: header(m.payload, OUR_HEADER) !== "",
+    references: parseReferences(header(m.payload, "In-Reply-To"), header(m.payload, "References")),
   };
+}
+
+/** "<a@x> <b@y>" headers → ["<a@x>", "<b@y>"], In-Reply-To first, References newest first, no repeats. */
+export function parseReferences(inReplyTo: string, references: string): string[] {
+  const ids = (h: string) => h.match(/<[^<>\s]+>/g) ?? [];
+  return [...new Set([...ids(inReplyTo), ...ids(references).reverse()])];
 }
 
 const decode = (data: string) => Buffer.from(data, "base64url").toString("utf8");
@@ -113,7 +122,9 @@ export function gmailInbox(
     async getMeta(id: string) {
       const url = new URL(`${API}/${encodeURIComponent(id)}`);
       url.searchParams.set("format", "metadata");
-      for (const h of ["From", "Subject", OUR_HEADER]) url.searchParams.append("metadataHeaders", h);
+      for (const h of ["From", "Subject", OUR_HEADER, "In-Reply-To", "References"]) {
+        url.searchParams.append("metadataHeaders", h);
+      }
       return toMeta(await get<GmailMessage>(url.toString()));
     },
 
