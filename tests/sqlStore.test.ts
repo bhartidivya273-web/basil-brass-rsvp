@@ -105,6 +105,106 @@ describe("sqlStore", () => {
     expect(JSON.stringify(snap)).not.toMatch(/@|Neha|Arjun/);
   });
 
+  it("tick lock: one holder at a time, released by unlock, and an optional minimum gap", async () => {
+    const t = new Date("2026-12-01T10:00:00Z");
+    expect(await store.tryLock(t, 55_000, 0)).toBe(true);
+    expect(await store.tryLock(new Date(t.getTime() + 1000), 55_000, 0)).toBe(false); // held
+    expect(await store.tryLock(new Date(t.getTime() + 56_000), 55_000, 0)).toBe(true); // lease expired
+    await store.unlock();
+    const later = new Date(t.getTime() + 60_000);
+    expect(await store.tryLock(later, 55_000, 30_000)).toBe(false); // last run 4 s ago < 30 s gap
+    await store.unlock();
+    expect(await store.tryLock(new Date(t.getTime() + 90_000), 55_000, 30_000)).toBe(true);
+  });
+
+  it("activeRuns: running events newest first with guests in order; replaced runs left out", async () => {
+    await store.createRun(event, guests, T0);
+    const second = await store.createRun({ ...event, event_id: "EV-02" }, guests, T0);
+    await store.createRun(event, guests, T0); // replaces the first EV-01 run
+    const runs = await store.activeRuns(T0);
+    expect(runs.map((r) => r.event_id)).toEqual(["EV-01", "EV-02"]);
+    expect(runs[1].eventPk).toBe(second.eventPk);
+    expect(runs[0].guests.map((g) => [g.guest_id, g.status, g.clarifications_sent, g.invite_sent_at])).toEqual([
+      ["G001", "INVITED", 0, null],
+      ["G002", "INVITED", 0, null],
+    ]);
+    expect(runs[0].window_closes_at.toISOString()).toBe("2026-12-01T10:15:00.000Z");
+  });
+
+  it("knownMessageIds covers both our sends and messages we've seen; recordSeen is idempotent", async () => {
+    const run = await store.createRun(event, guests, T0);
+    await store.recordInviteSent(run.guests[0].pk, T0, {
+      eventPk: run.eventPk, guestPk: run.guests[0].pk, kind: "INVITATION",
+      to: "neha@example.com", subject: "s", text: "t", messageId: "sent-1",
+    });
+    const seen = { gmailId: "in-1", kind: "UNKNOWN_SENDER" as const, receivedAt: T0 };
+    await store.recordSeen(seen);
+    await store.recordSeen(seen); // second time: no error, no duplicate
+    expect(await store.knownMessageIds(["sent-1", "in-1", "new-1"])).toEqual(new Set(["sent-1", "in-1"]));
+    const rows = await q(`SELECT kind, from_email, body FROM messages WHERE message_id = 'in-1'`);
+    expect(rows).toEqual([{ kind: "UNKNOWN_SENDER", from_email: null, body: null }]);
+  });
+
+  it("applyReply updates the guest and logs the reply and the clarification together", async () => {
+    const run = await store.createRun(event, guests, T0);
+    const g = run.guests[1];
+    const at = new Date("2026-12-01T10:01:00Z");
+    await store.applyReply({
+      guestPk: g.pk,
+      status: "CLARIFYING",
+      opted_out: false,
+      plus_ones: 0,
+      dietary: { guest: [], plus_ones: [] },
+      dietary_other: [],
+      replied_at: at,
+      clarifications_sent: 1,
+      reply: { gmailId: "r-1", from: "arjun@example.com", subject: "Re: [EV-01]", body: "maybe", receivedAt: at },
+      clarification: { messageId: "c-1", to: "arjun@example.com", subject: "[EV-01] Quick check", text: "…", at },
+    });
+    const [row] = await q(`SELECT status, clarifications_sent, last_email_at, opted_out FROM guests WHERE id = $1`, [g.pk]);
+    expect(row).toMatchObject({ status: "CLARIFYING", clarifications_sent: 1, opted_out: false });
+    expect(new Date(row.last_email_at as string).toISOString()).toBe(at.toISOString());
+    // Both rows come from one statement, so their id order is not defined: sort by direction.
+    const msgs = await q(`SELECT direction, kind, message_id, body FROM messages ORDER BY direction`);
+    expect(msgs).toEqual([
+      { direction: "IN", kind: "REPLY", message_id: "r-1", body: "maybe" },
+      { direction: "OUT", kind: "CLARIFICATION", message_id: "c-1", body: "…" },
+    ]);
+
+    await store.applyReply({
+      guestPk: g.pk,
+      status: "ACCEPTED",
+      opted_out: false,
+      plus_ones: 1,
+      dietary: { guest: ["vegetarian"], plus_ones: [["other"]] },
+      dietary_other: ["low sodium"],
+      replied_at: at,
+      clarifications_sent: 1,
+      reply: { gmailId: "r-2", from: "arjun@example.com", subject: "Re:", body: "yes +1", receivedAt: at },
+      clarification: null,
+    });
+    const [after] = await q(`SELECT status, plus_ones, dietary, dietary_raw FROM guests WHERE id = $1`, [g.pk]);
+    expect(after).toEqual({
+      status: "ACCEPTED",
+      plus_ones: 1,
+      dietary: { guest: ["vegetarian"], plus_ones: [["other"]] },
+      dietary_raw: "low sodium",
+    });
+    expect((await q(`SELECT count(*)::int AS n FROM messages`))[0].n).toBe(3);
+  });
+
+  it("an opt-out sticks even if a later state change passes opted_out = false", async () => {
+    const run = await store.createRun(event, guests, T0);
+    const base = {
+      guestPk: run.guests[0].pk, status: "DECLINED" as const, plus_ones: 0,
+      dietary: { guest: [], plus_ones: [] }, dietary_other: [], replied_at: T0, clarifications_sent: 0, clarification: null,
+    };
+    await store.applyReply({ ...base, opted_out: true, reply: { gmailId: "a", from: "x", subject: "s", body: "stop", receivedAt: T0 } });
+    await store.applyReply({ ...base, opted_out: false, reply: { gmailId: "b", from: "x", subject: "s", body: "no", receivedAt: T0 } });
+    const [row] = await q(`SELECT opted_out FROM guests WHERE id = $1`, [run.guests[0].pk]);
+    expect(row.opted_out).toBe(true);
+  });
+
   it("logs a host email with no event", async () => {
     await store.logOutgoing({
       eventPk: null,

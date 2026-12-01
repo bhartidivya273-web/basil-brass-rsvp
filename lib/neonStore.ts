@@ -1,6 +1,6 @@
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import type { EventInfo, GuestRow } from "./parseWorkbook";
-import type { OutgoingLog, Store, StoredGuest } from "./store";
+import type { ActiveRun, AppliedReply, OutgoingLog, SeenMessage, Store, StoredGuest, TickStore } from "./store";
 
 /**
  * Tables are created by the app on first use, so no one has to run SQL by hand.
@@ -64,12 +64,19 @@ const SCHEMA = [
     locked_until timestamptz
   )`,
   `INSERT INTO tick_lock (id, locked_until) VALUES (1, NULL) ON CONFLICT (id) DO NOTHING`,
+  // Step 4 additions. ADD COLUMN IF NOT EXISTS keeps databases created by Step 3 working.
+  `ALTER TABLE guests ADD COLUMN IF NOT EXISTS opted_out boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE tick_lock ADD COLUMN IF NOT EXISTS last_run_at timestamptz`,
+  `CREATE INDEX IF NOT EXISTS messages_message_id_idx ON messages (message_id)`,
 ];
 
 /** Runs one parameterised SQL statement and returns its rows. */
 export type QueryFn = (text: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 
-export type SqlStore = Store & { ensureSchema(): Promise<void>; latestSnapshot(): Promise<StatusSnapshot> };
+export type SqlStore = Store &
+  TickStore & { ensureSchema(): Promise<void>; latestSnapshot(): Promise<StatusSnapshot> };
+
+const toDate = (v: unknown): Date | null => (v === null || v === undefined ? null : new Date(v as string));
 
 export function neonStore(url: string): SqlStore {
   const sql: NeonQueryFunction<false, false> = neon(url);
@@ -156,6 +163,134 @@ export function sqlStore(query: QueryFn): SqlStore {
         `INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body)
          VALUES ($1, $2, 'OUT', $3, $4, $5, $6, $7)`,
         [log.eventPk, log.guestPk, log.kind, log.messageId, log.to, log.subject, log.text],
+      );
+    },
+
+    async tryLock(now: Date, leaseMs: number, minGapMs: number) {
+      await ensureSchema();
+      const rows = await sql.query(
+        `UPDATE tick_lock
+           SET locked_until = $1::timestamptz + make_interval(secs => $2::double precision / 1000),
+               last_run_at = $1::timestamptz
+         WHERE id = 1
+           AND (locked_until IS NULL OR locked_until <= $1::timestamptz)
+           AND (last_run_at IS NULL OR last_run_at <= $1::timestamptz - make_interval(secs => $3::double precision / 1000))
+         RETURNING id`,
+        [now.toISOString(), leaseMs, minGapMs],
+      );
+      return rows.length === 1;
+    },
+
+    async unlock() {
+      await sql.query(`UPDATE tick_lock SET locked_until = NULL WHERE id = 1`);
+    },
+
+    async activeRuns(now: Date): Promise<ActiveRun[]> {
+      await ensureSchema();
+      const events = await sql.query(
+        `SELECT id, event_id, name, status, t0, window_closes_at FROM events
+         WHERE status = 'RUNNING'
+            OR (status = 'CLOSED' AND window_closes_at > $1::timestamptz - interval '1 day')
+         ORDER BY created_at DESC, id DESC`,
+        [now.toISOString()],
+      );
+      if (events.length === 0) return [];
+      const guests = await sql.query(
+        `SELECT id, event_pk, guest_id, name, email, status, clarifications_sent, invite_sent_at
+         FROM guests WHERE event_pk = ANY($1::bigint[]) ORDER BY event_pk, position`,
+        [events.map((e) => Number(e.id))],
+      );
+      return events.map((e) => ({
+        eventPk: Number(e.id),
+        event_id: String(e.event_id),
+        name: String(e.name),
+        status: e.status as ActiveRun["status"],
+        t0: toDate(e.t0)!,
+        window_closes_at: toDate(e.window_closes_at)!,
+        guests: guests
+          .filter((g) => Number(g.event_pk) === Number(e.id))
+          .map((g) => ({
+            pk: Number(g.id),
+            guest_id: String(g.guest_id),
+            name: String(g.name),
+            email: String(g.email),
+            status: g.status as ActiveRun["guests"][number]["status"],
+            clarifications_sent: Number(g.clarifications_sent),
+            invite_sent_at: toDate(g.invite_sent_at),
+          })),
+      }));
+    },
+
+    async knownMessageIds(ids: string[]) {
+      if (ids.length === 0) return new Set<string>();
+      await ensureSchema();
+      const rows = await sql.query(`SELECT DISTINCT message_id FROM messages WHERE message_id = ANY($1::text[])`, [
+        ids,
+      ]);
+      return new Set(rows.map((r) => String(r.message_id)));
+    },
+
+    async recordSeen(m: SeenMessage) {
+      await sql.query(
+        `INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, from_email, subject, body, created_at)
+         VALUES ($1, $2, 'IN', $3, $4, $5, $6, $7, $8::timestamptz)
+         ON CONFLICT (message_id) WHERE direction = 'IN' AND message_id IS NOT NULL DO NOTHING`,
+        [
+          m.eventPk ?? null,
+          m.guestPk ?? null,
+          m.kind,
+          m.gmailId,
+          m.from ?? null,
+          m.subject ?? null,
+          m.body ?? null,
+          m.receivedAt.toISOString(),
+        ],
+      );
+    },
+
+    async applyReply(a: AppliedReply) {
+      const c = a.clarification;
+      await sql.query(
+        `WITH g AS (
+           UPDATE guests SET
+             status = $2,
+             opted_out = opted_out OR $3::boolean,
+             plus_ones = $4::integer,
+             dietary = $5::jsonb,
+             dietary_raw = $6,
+             replied_at = $7::timestamptz,
+             clarifications_sent = $8::integer,
+             last_email_at = COALESCE($9::timestamptz, last_email_at)
+           WHERE id = $1
+           RETURNING id, event_pk
+         ), reply AS (
+           INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, from_email, subject, body, created_at)
+           SELECT g.event_pk, g.id, 'IN', 'REPLY', $10, $11, $12, $13, $14::timestamptz FROM g
+           RETURNING id
+         )
+         INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body, created_at)
+         SELECT g.event_pk, g.id, 'OUT', 'CLARIFICATION', $15, $16, $17, $18, $9::timestamptz
+         FROM g WHERE $15::text IS NOT NULL`,
+        [
+          a.guestPk,
+          a.status,
+          a.opted_out,
+          a.plus_ones,
+          JSON.stringify(a.dietary),
+          a.dietary_other.length ? a.dietary_other.join("; ") : null,
+          a.replied_at.toISOString(),
+          a.clarifications_sent,
+          c ? c.at.toISOString() : null,
+          a.reply.gmailId,
+          a.reply.from,
+          a.reply.subject,
+          a.reply.body,
+          a.reply.receivedAt.toISOString(),
+          c ? c.messageId : null,
+          c ? c.to : null,
+          c ? c.subject : null,
+          c ? c.text : null,
+        ],
       );
     },
 
