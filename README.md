@@ -1,0 +1,39 @@
+# Basil & Brass RSVP
+
+The host uploads one Excel guest list. The system emails every guest, reads their replies, sends reminders and one clarifying email where needed, and at window close emails the host one reliable **Final headcount** with a dietary summary. It talks to guests and the host only. It never contacts the caterer.
+
+- **Live URL:** _added once deployed_
+- **Spec:** [BUILD_SPEC.md](BUILD_SPEC.md) · **Decisions:** [DECISIONS.md](DECISIONS.md)
+
+## Run locally
+
+Needs Node.js 20 or later.
+
+```bash
+npm install
+npm run dev      # http://localhost:3000
+npm test         # unit tests (Vitest)
+npm run build    # production build
+```
+
+## Environment variables
+
+Set these in Vercel (Project → Settings → Environment Variables) and in a local `.env.local`, which is never committed. `.env.example` lists the names only.
+
+| Name | What it is |
+|---|---|
+| `GMAIL_USER` | Sending Gmail address |
+| `GMAIL_APP_PASSWORD` | Gmail app password (needs 2-step verification) |
+| `SUPABASE_URL` | Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key (server only) |
+| `GEMINI_API_KEY` | Gemini API key for reading guest replies |
+| `CRON_SECRET` | Shared secret that cron-job.org sends to `/api/tick` |
+
+## Routes
+
+| Route | Purpose |
+|---|---|
+| `/` | Upload page (static) |
+| `/api/health` | `{ "ok": true }` |
+| `/api/upload` | POST multipart field `file` (.xlsx). Always JSON, never a 500 |
+| `/template.xlsx` | The input template |

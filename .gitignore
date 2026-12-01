@@ -1,0 +1,17 @@
+# dependencies and build output
+node_modules/
+.next/
+out/
+.vercel/
+*.tsbuildinfo
+
+# secrets: never commit. Only .env.example (names only) is committed.
+.env*
+!.env.example
+
+# macOS
+.DS_Store
+
+# faculty brief and course material: not published
+*.pdf
+Term 2 AI Mid term - Basil & Brass Events/
