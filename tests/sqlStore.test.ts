@@ -205,6 +205,72 @@ describe("sqlStore", () => {
     expect(row.opted_out).toBe(true);
   });
 
+  it("activeRuns carries everything the close needs", async () => {
+    await store.createRun(event, guests, T0);
+    const [r] = await store.activeRuns(T0);
+    expect(r).toMatchObject({ capacity: 60, host_email: "host@example.com", reminder_gap_minutes: 1.5, final_sent: false });
+    expect(r.guests[0]).toMatchObject({
+      vip: true,
+      position: 0,
+      plus_ones: 0,
+      seats: 0,
+      dietary: { guest: [], plus_ones: [] },
+      replied_at: null,
+      reminders_sent: 0,
+      last_email_at: null,
+      escalated: false,
+      close_email_sent: false,
+    });
+  });
+
+  it("closeRun sets every final status and seats once; a second close changes nothing", async () => {
+    const run = await store.createRun(event, guests, T0);
+    const [a, b] = run.guests.map((g) => g.pk);
+    expect(
+      await store.closeRun(run.eventPk, [
+        { pk: a, status: "ATTENDING", seats: 2 },
+        { pk: b, status: "NO_REPLY", seats: 0 },
+      ]),
+    ).toBe(true);
+    expect(await q(`SELECT guest_id, status, seats FROM guests ORDER BY position`)).toEqual([
+      { guest_id: "G001", status: "ATTENDING", seats: 2 },
+      { guest_id: "G002", status: "NO_REPLY", seats: 0 },
+    ]);
+    expect((await q(`SELECT status FROM events`))[0].status).toBe("CLOSED");
+
+    expect(await store.closeRun(run.eventPk, [{ pk: a, status: "WAITLISTED", seats: 0 }])).toBe(false);
+    expect((await q(`SELECT status FROM guests WHERE id = $1`, [a]))[0].status).toBe("ATTENDING");
+  });
+
+  it("closeRun never touches a REPLACED run or another event's guests", async () => {
+    const first = await store.createRun(event, guests, T0);
+    const second = await store.createRun(event, guests, T0); // first becomes REPLACED
+    expect(await store.closeRun(first.eventPk, [{ pk: first.guests[0].pk, status: "ATTENDING", seats: 1 }])).toBe(false);
+    expect(await store.closeRun(second.eventPk, [{ pk: first.guests[0].pk, status: "ATTENDING", seats: 1 }])).toBe(true);
+    expect((await q(`SELECT status FROM guests WHERE id = $1`, [first.guests[0].pk]))[0].status).toBe("INVITED");
+  });
+
+  it("markSent updates the right flag or counter and logs the email", async () => {
+    const run = await store.createRun(event, guests, T0);
+    const g = run.guests[0].pk;
+    const at = new Date("2026-12-01T09:50:00Z");
+    const log = (kind: "REMINDER" | "ESCALATION" | "CONFIRMATION" | "FINAL_HEADCOUNT", id: string) => ({
+      eventPk: run.eventPk, guestPk: kind === "FINAL_HEADCOUNT" ? null : g, kind, to: "x@example.com", subject: "s", text: "t", messageId: id,
+    });
+    await store.markSent({ kind: "reminder", guestPk: g }, at, log("REMINDER", "r1"));
+    await store.markSent({ kind: "reminder", guestPk: g }, at, log("REMINDER", "r2"));
+    await store.markSent({ kind: "escalation", guestPk: g }, at, log("ESCALATION", "e1"));
+    await store.markSent({ kind: "close_email", guestPk: g }, at, log("CONFIRMATION", "c1"));
+    await store.markSent({ kind: "final", eventPk: run.eventPk }, at, log("FINAL_HEADCOUNT", "f1"));
+    const [row] = await q(`SELECT reminders_sent, escalated, close_email_sent, last_email_at FROM guests WHERE id = $1`, [g]);
+    expect(row).toMatchObject({ reminders_sent: 2, escalated: true, close_email_sent: true });
+    expect(new Date(row.last_email_at as string).toISOString()).toBe(at.toISOString());
+    expect((await q(`SELECT final_sent FROM events`))[0].final_sent).toBe(true);
+    expect((await q(`SELECT kind FROM messages ORDER BY message_id`)).map((r) => r.kind)).toEqual([
+      "CONFIRMATION", "ESCALATION", "FINAL_HEADCOUNT", "REMINDER", "REMINDER",
+    ]);
+  });
+
   it("logs a host email with no event", async () => {
     await store.logOutgoing({
       eventPk: null,

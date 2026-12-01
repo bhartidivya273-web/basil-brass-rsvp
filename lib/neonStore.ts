@@ -1,6 +1,7 @@
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import type { EventInfo, GuestRow } from "./parseWorkbook";
-import type { ActiveRun, AppliedReply, OutgoingLog, SeenMessage, Store, StoredGuest, TickStore } from "./store";
+import type { ActiveRun, AppliedReply, OutgoingLog, SeenMessage, SentEffect, Store, StoredGuest, TickStore } from "./store";
+import { parseStoredDietary } from "./headcount";
 
 /**
  * Tables are created by the app on first use, so no one has to run SQL by hand.
@@ -68,6 +69,8 @@ const SCHEMA = [
   `ALTER TABLE guests ADD COLUMN IF NOT EXISTS opted_out boolean NOT NULL DEFAULT false`,
   `ALTER TABLE tick_lock ADD COLUMN IF NOT EXISTS last_run_at timestamptz`,
   `CREATE INDEX IF NOT EXISTS messages_message_id_idx ON messages (message_id)`,
+  // Step 5 additions.
+  `ALTER TABLE guests ADD COLUMN IF NOT EXISTS close_email_sent boolean NOT NULL DEFAULT false`,
 ];
 
 /** Runs one parameterised SQL statement and returns its rows. */
@@ -188,7 +191,8 @@ export function sqlStore(query: QueryFn): SqlStore {
     async activeRuns(now: Date): Promise<ActiveRun[]> {
       await ensureSchema();
       const events = await sql.query(
-        `SELECT id, event_id, name, status, t0, window_closes_at FROM events
+        `SELECT id, event_id, name, status, t0, window_closes_at, capacity, host_email, reminder_gap_minutes, final_sent
+         FROM events
          WHERE status = 'RUNNING'
             OR (status = 'CLOSED' AND window_closes_at > $1::timestamptz - interval '1 day')
          ORDER BY created_at DESC, id DESC`,
@@ -196,7 +200,8 @@ export function sqlStore(query: QueryFn): SqlStore {
       );
       if (events.length === 0) return [];
       const guests = await sql.query(
-        `SELECT id, event_pk, guest_id, name, email, status, clarifications_sent, invite_sent_at
+        `SELECT id, event_pk, guest_id, name, email, status, clarifications_sent, invite_sent_at, is_vip, position,
+                plus_ones, seats, dietary, replied_at, reminders_sent, last_email_at, escalated, close_email_sent
          FROM guests WHERE event_pk = ANY($1::bigint[]) ORDER BY event_pk, position`,
         [events.map((e) => Number(e.id))],
       );
@@ -207,6 +212,10 @@ export function sqlStore(query: QueryFn): SqlStore {
         status: e.status as ActiveRun["status"],
         t0: toDate(e.t0)!,
         window_closes_at: toDate(e.window_closes_at)!,
+        capacity: Number(e.capacity),
+        host_email: String(e.host_email),
+        reminder_gap_minutes: Number(e.reminder_gap_minutes),
+        final_sent: Boolean(e.final_sent),
         guests: guests
           .filter((g) => Number(g.event_pk) === Number(e.id))
           .map((g) => ({
@@ -217,6 +226,16 @@ export function sqlStore(query: QueryFn): SqlStore {
             status: g.status as ActiveRun["guests"][number]["status"],
             clarifications_sent: Number(g.clarifications_sent),
             invite_sent_at: toDate(g.invite_sent_at),
+            vip: Boolean(g.is_vip),
+            position: Number(g.position),
+            plus_ones: Number(g.plus_ones),
+            seats: Number(g.seats),
+            dietary: parseStoredDietary(g.dietary),
+            replied_at: toDate(g.replied_at),
+            reminders_sent: Number(g.reminders_sent),
+            last_email_at: toDate(g.last_email_at),
+            escalated: Boolean(g.escalated),
+            close_email_sent: Boolean(g.close_email_sent),
           })),
       }));
     },
@@ -245,6 +264,40 @@ export function sqlStore(query: QueryFn): SqlStore {
           m.body ?? null,
           m.receivedAt.toISOString(),
         ],
+      );
+    },
+
+    async closeRun(eventPk: number, outcomes: { pk: number; status: string; seats: number }[]) {
+      const rows = await sql.query(
+        `WITH ev AS (
+           UPDATE events SET status = 'CLOSED' WHERE id = $1 AND status = 'RUNNING' RETURNING id
+         ), upd AS (
+           UPDATE guests g SET status = o.status, seats = o.seats
+           FROM ev, jsonb_to_recordset($2::jsonb) AS o(pk bigint, status text, seats integer)
+           WHERE g.id = o.pk AND g.event_pk = ev.id
+           RETURNING g.id
+         )
+         SELECT (SELECT count(*) FROM ev)::int AS closed, (SELECT count(*) FROM upd)::int AS updated`,
+        [eventPk, JSON.stringify(outcomes)],
+      );
+      return Number(rows[0]?.closed) === 1;
+    },
+
+    async markSent(effect: SentEffect, at: Date, log: OutgoingLog) {
+      const target =
+        effect.kind === "final"
+          ? `UPDATE events SET final_sent = true WHERE id = $1 RETURNING id`
+          : effect.kind === "reminder"
+            ? `UPDATE guests SET reminders_sent = reminders_sent + 1, last_email_at = $2::timestamptz WHERE id = $1 RETURNING id`
+            : effect.kind === "escalation"
+              ? `UPDATE guests SET escalated = true WHERE id = $1 RETURNING id`
+              : `UPDATE guests SET close_email_sent = true, last_email_at = $2::timestamptz WHERE id = $1 RETURNING id`;
+      const id = effect.kind === "final" ? effect.eventPk : effect.guestPk;
+      await sql.query(
+        `WITH t AS (${target})
+         INSERT INTO messages (event_pk, guest_pk, direction, kind, message_id, to_email, subject, body, created_at)
+         SELECT $3, $4, 'OUT', $5, $6, $7, $8, $9, $2::timestamptz FROM t`,
+        [id, at.toISOString(), log.eventPk, log.guestPk, log.kind, log.messageId, log.to, log.subject, log.text],
       );
     },
 

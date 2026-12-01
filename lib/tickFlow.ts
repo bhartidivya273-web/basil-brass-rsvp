@@ -2,8 +2,17 @@ import { decide, type GuestState } from "./decide";
 import { extractNewText } from "./replyText";
 import { isOptOut } from "./optOut";
 import { isBounce, matchReplyToGuest } from "./match";
-import { clarificationEmail, invitationEmail } from "./templates";
-import type { ActiveGuest, ActiveRun, TickStore } from "./store";
+import {
+  clarificationEmail,
+  confirmationEmail,
+  escalationEmail,
+  invitationEmail,
+  reminderEmail,
+  waitlistEmail,
+} from "./templates";
+import { computeClose, reminderDue } from "./close";
+import { buildFinalHeadcount } from "./headcount";
+import type { ActiveGuest, ActiveRun, OutgoingLog, SentEffect, TickStore } from "./store";
 import type { Inbox, InboxMeta } from "./gmailRead";
 import type { Interpreter } from "./gemini";
 import type { Mailer } from "./types";
@@ -17,7 +26,15 @@ export type TickDeps = {
   now: () => Date;
   /** 0 for the cron; > 0 for the public "Check replies now" button. */
   minGapMs: number;
-  limits?: { maxReplies?: number; maxScan?: number; maxInvites?: number; replyBudgetMs?: number; concurrency?: number };
+  limits?: {
+    maxReplies?: number;
+    maxScan?: number;
+    maxInvites?: number;
+    replyBudgetMs?: number;
+    concurrency?: number;
+    /** No new email (reminder or close-out) starts after this many ms into the tick. */
+    sendBudgetMs?: number;
+  };
 };
 
 export type TickResult = {
@@ -30,8 +47,19 @@ export type TickResult = {
   clarifications_sent: number;
   /** Replies seen but not yet handled (over the per-tick cap, or retrying after a failure). */
   waiting: number;
+  reminders_sent: number;
+  /** Event IDs closed in this tick. */
+  closed: string[];
+  escalations_sent: number;
+  /** Event IDs whose Final headcount went out in this tick. */
+  final_sent: string[];
+  confirmations_sent: number;
+  waitlist_sent: number;
   errors: string[];
 };
+
+/** After the window closes, wait this long for replies received before close to be handled. */
+export const CLOSE_GRACE_MS = 10 * 60_000;
 
 const LOCK_LEASE_MS = 55_000;
 const LOOKBACK_MS = 5 * 60_000;
@@ -54,8 +82,15 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     replies_ignored: 0,
     clarifications_sent: 0,
     waiting: 0,
+    reminders_sent: 0,
+    closed: [],
+    escalations_sent: 0,
+    final_sent: [],
+    confirmations_sent: 0,
+    waitlist_sent: 0,
     errors: [],
   };
+  const sendDeadline = startedAt + (deps.limits?.sendBudgetMs ?? 45_000);
 
   let locked = false;
   try {
@@ -71,7 +106,26 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     const runs = await deps.store.activeRuns(deps.now());
     if (runs.length === 0) return result;
     await sendQueuedInvites(deps, runs, maxInvites, result);
-    await processReplies(deps, runs, maxReplies, maxScan, startedAt + replyBudgetMs, deps.limits?.concurrency ?? 4, result);
+    let pending: Candidate[] = [];
+    let inboxReadable = true;
+    try {
+      pending = await processReplies(
+        deps,
+        runs,
+        maxReplies,
+        maxScan,
+        startedAt + replyBudgetMs,
+        deps.limits?.concurrency ?? 4,
+        result,
+      );
+    } catch (e) {
+      // Can't read the inbox: replies may be waiting, so nothing closes (until the grace period ends).
+      result.errors.push(short(e));
+      inboxReadable = false;
+    }
+    await sendReminders(deps, runs, sendDeadline, result);
+    await closeDueRuns(deps, runs, pending, inboxReadable, result);
+    await sendCloseOut(deps, runs, sendDeadline, result);
   } catch (e) {
     result.errors.push(short(e));
   } finally {
@@ -98,6 +152,7 @@ async function sendQueuedInvites(deps: TickDeps, runs: ActiveRun[], max: number,
           messageId,
         });
         g.invite_sent_at = deps.now();
+        g.last_email_at = deps.now();
       } catch (e) {
         result.errors.push(`Invitation to ${g.guest_id}: ${short(e)}`);
       }
@@ -115,7 +170,7 @@ async function processReplies(
   stopStartingAt: number,
   concurrency: number,
   result: TickResult,
-) {
+): Promise<Candidate[]> {
   const earliest = new Date(Math.min(...runs.map((r) => r.t0.getTime())) - LOOKBACK_MS);
   const ids = await deps.inbox.listSince(earliest, maxScan);
   const known = await deps.store.knownMessageIds(ids);
@@ -169,6 +224,7 @@ async function processReplies(
     byGuest.set(c.guest.pk, list);
   }
   const queue = [...byGuest.values()];
+  const handledIds = new Set<string>();
 
   async function worker() {
     for (let group = queue.shift(); group; group = queue.shift()) {
@@ -187,10 +243,12 @@ async function processReplies(
           result.waiting += group.length - i;
           break;
         }
+        handledIds.add(c.meta.id);
       }
     }
   }
   await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
+  return candidates.filter((c) => !handledIds.has(c.meta.id));
 }
 
 /** True if the reply is fully handled (applied or logged); false if it must be retried. */
@@ -265,4 +323,149 @@ async function handleReply(deps: TickDeps, c: Candidate, result: TickResult): Pr
   guest.clarifications_sent = d.clarifications_sent;
   result.replies_processed++;
   return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Step 5: reminders, closing, and the close-out emails.
+
+async function sendAndMark(
+  deps: TickDeps,
+  to: string,
+  email: { subject: string; text: string },
+  effect: SentEffect,
+  log: Omit<OutgoingLog, "to" | "subject" | "text" | "messageId">,
+): Promise<void> {
+  const { messageId } = await deps.mailer.send({ to, ...email });
+  // Only after the send succeeded. A failed send leaves the flag unset, so the next tick retries it.
+  await deps.store.markSent(effect, deps.now(), { ...log, to, ...email, messageId });
+}
+
+async function sendReminders(deps: TickDeps, runs: ActiveRun[], deadline: number, result: TickResult) {
+  for (const run of runs) {
+    if (run.status !== "RUNNING") continue;
+    for (const g of run.guests) {
+      if (deps.now().getTime() >= deadline) return;
+      if (!reminderDue(g, run.reminder_gap_minutes, run.window_closes_at, deps.now())) continue;
+      const email = reminderEmail({ event_id: run.event_id, event_name: run.name }, g, run.window_closes_at);
+      try {
+        await sendAndMark(deps, g.email, email, { kind: "reminder", guestPk: g.pk }, {
+          eventPk: run.eventPk,
+          guestPk: g.pk,
+          kind: "REMINDER",
+        });
+        g.reminders_sent++;
+        g.last_email_at = deps.now();
+        result.reminders_sent++;
+      } catch (e) {
+        result.errors.push(`Reminder to ${g.guest_id}: ${short(e)}`);
+      }
+    }
+  }
+}
+
+async function closeDueRuns(
+  deps: TickDeps,
+  runs: ActiveRun[],
+  pending: Candidate[],
+  inboxReadable: boolean,
+  result: TickResult,
+) {
+  const now = deps.now().getTime();
+  for (const run of runs) {
+    if (run.status !== "RUNNING" || now < run.window_closes_at.getTime()) continue;
+    // Replies that arrived before close but aren't handled yet must count first (up to a grace period).
+    const waitingBeforeClose = pending.filter(
+      (c) => c.run.eventPk === run.eventPk && c.meta.receivedAt.getTime() < run.window_closes_at.getTime(),
+    ).length;
+    const mustWait = waitingBeforeClose > 0 || !inboxReadable;
+    if (mustWait && now < run.window_closes_at.getTime() + CLOSE_GRACE_MS) continue;
+
+    const { outcomes } = computeClose(run.guests, run.capacity);
+    try {
+      const closed = await deps.store.closeRun(
+        run.eventPk,
+        outcomes.map((o) => ({ pk: o.pk, status: o.status, seats: o.seats })),
+      );
+      if (!closed) continue;
+      run.status = "CLOSED";
+      for (const o of outcomes) {
+        const g = run.guests.find((x) => x.pk === o.pk)!;
+        g.status = o.status;
+        g.seats = o.seats;
+      }
+      result.closed.push(run.event_id);
+    } catch (e) {
+      result.errors.push(`Closing ${run.event_id}: ${short(e)}`);
+    }
+  }
+}
+
+async function sendCloseOut(deps: TickDeps, runs: ActiveRun[], deadline: number, result: TickResult) {
+  for (const run of runs) {
+    if (run.status !== "CLOSED") continue;
+    const ev = { event_id: run.event_id, event_name: run.name };
+    const base = { eventPk: run.eventPk };
+
+    // 1. One escalation per silent VIP, before the Final headcount (spec 9.2).
+    let escalationsPending = 0;
+    for (const g of run.guests) {
+      if (!(g.vip && g.status === "NO_REPLY" && !g.escalated)) continue;
+      if (deps.now().getTime() >= deadline) {
+        escalationsPending++;
+        continue;
+      }
+      try {
+        await sendAndMark(deps, run.host_email, escalationEmail(ev, g, run.window_closes_at), {
+          kind: "escalation",
+          guestPk: g.pk,
+        }, { ...base, guestPk: g.pk, kind: "ESCALATION" });
+        g.escalated = true;
+        result.escalations_sent++;
+      } catch (e) {
+        escalationsPending++;
+        result.errors.push(`Escalation for ${g.guest_id}: ${short(e)}`);
+      }
+    }
+
+    // 2. The Final headcount, once, after every escalation has gone.
+    if (!run.final_sent && escalationsPending === 0 && deps.now().getTime() < deadline) {
+      try {
+        const email = buildFinalHeadcount(
+          run.event_id,
+          [...run.guests]
+            .sort((a, b) => a.position - b.position)
+            .map((g) => ({ guest_id: g.guest_id, status: g.status as never, seats: g.seats, dietary: g.dietary })),
+        );
+        await sendAndMark(deps, run.host_email, email, { kind: "final", eventPk: run.eventPk }, {
+          ...base,
+          guestPk: null,
+          kind: "FINAL_HEADCOUNT",
+        });
+        run.final_sent = true;
+        result.final_sent.push(run.event_id);
+      } catch (e) {
+        result.errors.push(`Final headcount for ${run.event_id}: ${short(e)}`);
+      }
+    }
+
+    // 3. Confirmation or waitlist email to each guest who accepted. Nobody else is emailed.
+    for (const g of run.guests) {
+      if (g.close_email_sent || (g.status !== "ATTENDING" && g.status !== "WAITLISTED")) continue;
+      if (deps.now().getTime() >= deadline) return;
+      const attending = g.status === "ATTENDING";
+      const email = attending ? confirmationEmail(ev, g, g.seats, g.dietary) : waitlistEmail(ev, g);
+      try {
+        await sendAndMark(deps, g.email, email, { kind: "close_email", guestPk: g.pk }, {
+          ...base,
+          guestPk: g.pk,
+          kind: attending ? "CONFIRMATION" : "WAITLIST",
+        });
+        g.close_email_sent = true;
+        if (attending) result.confirmations_sent++;
+        else result.waitlist_sent++;
+      } catch (e) {
+        result.errors.push(`${attending ? "Confirmation" : "Waitlist email"} to ${g.guest_id}: ${short(e)}`);
+      }
+    }
+  }
 }

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { runTick, type TickDeps } from "@/lib/tickFlow";
-import type { ActiveRun, AppliedReply, OutgoingLog, SeenMessage, TickStore } from "@/lib/store";
+import { CLOSE_GRACE_MS, runTick, type TickDeps } from "@/lib/tickFlow";
+import type { ActiveGuest, ActiveRun, AppliedReply, OutgoingLog, SeenMessage, SentEffect, TickStore } from "@/lib/store";
 import type { Inbox, InboxMessage } from "@/lib/gmailRead";
 import type { Interpreter } from "@/lib/gemini";
 import type { Interpretation } from "@/lib/interpretation";
@@ -44,7 +44,41 @@ class FakeStore implements TickStore {
     if (a.clarification) this.known.add(a.clarification.messageId);
     for (const r of this.runs)
       for (const g of r.guests)
-        if (g.pk === a.guestPk) Object.assign(g, { status: a.status, clarifications_sent: a.clarifications_sent });
+        if (g.pk === a.guestPk)
+          Object.assign(g, {
+            status: a.status,
+            clarifications_sent: a.clarifications_sent,
+            plus_ones: a.plus_ones,
+            dietary: a.dietary,
+            replied_at: a.replied_at,
+          });
+  }
+  closes: number[] = [];
+  async closeRun(eventPk: number, outcomes: { pk: number; status: string; seats: number }[]) {
+    const r = this.runs.find((x) => x.eventPk === eventPk);
+    if (!r || r.status !== "RUNNING") return false;
+    r.status = "CLOSED";
+    for (const o of outcomes) {
+      const g = r.guests.find((x) => x.pk === o.pk)!;
+      g.status = o.status as ActiveGuest["status"];
+      g.seats = o.seats;
+    }
+    this.closes.push(eventPk);
+    return true;
+  }
+  marks: { effect: SentEffect; log: OutgoingLog }[] = [];
+  async markSent(effect: SentEffect, when: Date, log: OutgoingLog) {
+    this.marks.push({ effect, log });
+    if (log.messageId) this.known.add(log.messageId);
+    for (const r of this.runs) {
+      if (effect.kind === "final" && r.eventPk === effect.eventPk) r.final_sent = true;
+      for (const g of r.guests) {
+        if (effect.kind === "final" || g.pk !== effect.guestPk) continue;
+        if (effect.kind === "reminder") Object.assign(g, { reminders_sent: g.reminders_sent + 1, last_email_at: when });
+        if (effect.kind === "escalation") g.escalated = true;
+        if (effect.kind === "close_email") g.close_email_sent = true;
+      }
+    }
   }
   async recordInviteSent(guestPk: number, when: Date, log: OutgoingLog) {
     this.invites.push({ guestPk, log });
@@ -78,8 +112,9 @@ class FakeInbox implements Inbox {
 class FakeMailer implements Mailer {
   sent: OutgoingEmail[] = [];
   fail = false;
+  failTo = new Set<string>();
   async send(m: OutgoingEmail) {
-    if (this.fail) throw new Error("send failed");
+    if (this.fail || this.failTo.has(m.to)) throw new Error("send failed");
     this.sent.push(m);
     return { messageId: `out-${this.sent.length}` };
   }
@@ -111,7 +146,11 @@ let mailer: FakeMailer;
 let gemini: FakeInterpreter;
 let deps: TickDeps;
 
-function run(guests: { pk: number; guest_id: string; email: string; status?: string; invited?: boolean }[]): ActiveRun {
+type GuestSpec = { pk: number; guest_id: string; email: string; status?: string; invited?: boolean } & Partial<
+  Omit<ActiveGuest, "status">
+>;
+
+function run(guests: GuestSpec[], o: Partial<ActiveRun> = {}): ActiveRun {
   return {
     eventPk: 1,
     event_id: "EV-01",
@@ -119,14 +158,27 @@ function run(guests: { pk: number; guest_id: string; email: string; status?: str
     status: "RUNNING",
     t0: T0,
     window_closes_at: CLOSES,
-    guests: guests.map((g) => ({
-      pk: g.pk,
-      guest_id: g.guest_id,
+    capacity: 60,
+    host_email: "host@example.com",
+    reminder_gap_minutes: 1000, // no reminders unless a test asks for them
+    final_sent: false,
+    ...o,
+    guests: guests.map(({ status, invited, ...g }, i) => ({
       name: `Guest ${g.guest_id}`,
-      email: g.email,
-      status: (g.status ?? "INVITED") as ActiveRun["guests"][number]["status"],
       clarifications_sent: 0,
-      invite_sent_at: g.invited === false ? null : T0,
+      invite_sent_at: invited === false ? null : T0,
+      vip: false,
+      position: i,
+      plus_ones: 0,
+      seats: 0,
+      dietary: { guest: [], plus_ones: [] },
+      replied_at: null,
+      reminders_sent: 0,
+      last_email_at: invited === false ? null : T0,
+      escalated: false,
+      close_email_sent: false,
+      ...g,
+      status: (status ?? "INVITED") as ActiveGuest["status"],
     })),
   };
 }
@@ -181,7 +233,8 @@ describe("runTick: housekeeping", () => {
     store.runs = [run([{ pk: 21, guest_id: "G001", email: "neha@example.com", invited: false }])];
     const r = await runTick({ ...deps, now: () => CLOSES });
     expect(r.invites_sent).toBe(0);
-    expect(mailer.sent).toEqual([]);
+    // The event closes (the host gets the Final headcount), but the guest gets no invitation.
+    expect(mailer.sent.filter((m) => m.to === "neha@example.com")).toEqual([]);
   });
 });
 
@@ -382,5 +435,161 @@ describe("runTick: failures are retried, never half-applied", () => {
     expect(store.applied.map((a) => a.guestPk)).toEqual(Array.from({ length: 10 }, (_, i) => 100 + i));
     await runTick(deps);
     expect(store.applied).toHaveLength(12);
+  });
+});
+
+describe("runTick: reminders (max 2, only while the window is open)", () => {
+  it("sends the first after the gap, the second after another gap, never a third", async () => {
+    store.runs = [run([{ pk: 11, guest_id: "G001", email: "neha@example.com" }], { reminder_gap_minutes: 15 })];
+    const tickAt = (min: number) => runTick({ ...deps, now: () => at(min) });
+
+    expect((await tickAt(14)).reminders_sent).toBe(0);
+    expect((await tickAt(15)).reminders_sent).toBe(1);
+    expect(mailer.sent[0]).toMatchObject({
+      to: "neha@example.com",
+      subject: "[EV-01] Reminder: are you joining us at Annual Client Dinner?",
+    });
+    expect(mailer.sent[0].text).toContain("Please reply by 3:45 pm IST on Tue 1 Dec 2026.");
+    expect((await tickAt(29)).reminders_sent).toBe(0);
+    expect((await tickAt(30)).reminders_sent).toBe(1);
+    expect((await tickAt(44)).reminders_sent).toBe(0); // two sent already
+    expect(store.marks.filter((m) => m.effect.kind === "reminder")).toHaveLength(2);
+  });
+
+  it("never reminds a guest who has replied", async () => {
+    store.runs = [
+      run([{ pk: 11, guest_id: "G001", email: "neha@example.com", status: "CLARIFYING" }], { reminder_gap_minutes: 1 }),
+    ];
+    const r = await runTick({ ...deps, now: () => at(30) });
+    expect(r.reminders_sent).toBe(0);
+  });
+});
+
+describe("runTick: closing the window", () => {
+  const AFTER = new Date(CLOSES.getTime() + 60_000);
+  const setup = () => {
+    store.runs = [
+      run(
+        [
+          { pk: 1, guest_id: "G001", email: "g1@example.com", vip: true, status: "ACCEPTED", plus_ones: 1,
+            replied_at: at(20), dietary: { guest: ["vegetarian"], plus_ones: [[]] } },
+          { pk: 2, guest_id: "G002", email: "g2@example.com", status: "ACCEPTED", plus_ones: 3, replied_at: at(5) },
+          { pk: 3, guest_id: "G003", email: "g3@example.com", status: "ACCEPTED", replied_at: at(10),
+            dietary: { guest: ["jain"], plus_ones: [] } },
+          { pk: 4, guest_id: "G004", email: "g4@example.com", vip: true, status: "INVITED", name: "Vikram Shah" },
+          { pk: 5, guest_id: "G005", email: "g5@example.com", status: "DECLINED" },
+          { pk: 6, guest_id: "G006", email: "g6@example.com", status: "CLARIFYING" },
+          { pk: 7, guest_id: "G007", email: "g7@example.com", status: "INVITED" },
+        ],
+        { capacity: 4 },
+      ),
+    ];
+  };
+
+  it("seats, escalates, sends the exact Final headcount, then confirmations and waitlist, nobody else", async () => {
+    setup();
+    const r = await runTick({ ...deps, now: () => AFTER });
+    expect(r.closed).toEqual(["EV-01"]);
+    expect(r.final_sent).toEqual(["EV-01"]);
+
+    expect(mailer.sent.map((m) => [m.to, m.subject])).toEqual([
+      ["host@example.com", "[EV-01] ESCALATION [G004]"],
+      ["host@example.com", "[EV-01] Final headcount"],
+      ["g1@example.com", "[EV-01] You're confirmed for Annual Client Dinner"],
+      ["g2@example.com", "[EV-01] You're on the waitlist for Annual Client Dinner"],
+      ["g3@example.com", "[EV-01] You're confirmed for Annual Client Dinner"],
+    ]);
+    const final = mailer.sent[1].text;
+    expect(final).toBe(
+      [
+        "G001 | ATTENDING | 2",
+        "G002 | WAITLISTED | 0",
+        "G003 | ATTENDING | 1",
+        "G004 | NO_REPLY | 0",
+        "G005 | DECLINED | 0",
+        "G006 | DECLINED | 0",
+        "G007 | NO_REPLY | 0",
+        "",
+        "Total headcount (including plus-ones): 3",
+        "",
+        "Dietary requirements:",
+        "vegetarian: 1",
+        "vegan: 0",
+        "jain: 1",
+        "gluten-free: 0",
+        "dairy-free: 0",
+        "nut-allergy: 0",
+        "halal: 0",
+        "no-beef: 0",
+        "no-pork: 0",
+        "eggless: 0",
+        "other: 0",
+        "none: 1",
+      ].join("\n"),
+    );
+    expect(mailer.sent[0].text).toContain("Name: Vikram Shah");
+    expect(mailer.sent[2].text).toContain("Seats reserved: 2 (you and 1 guest).");
+  });
+
+  it("a second tick sends nothing again", async () => {
+    setup();
+    await runTick({ ...deps, now: () => AFTER });
+    const count = mailer.sent.length;
+    const r = await runTick({ ...deps, now: () => new Date(AFTER.getTime() + 120_000) });
+    expect(mailer.sent.length).toBe(count);
+    expect(r.closed).toEqual([]);
+    expect(store.closes).toEqual([1]);
+  });
+
+  it("a reply received before close and processed in the closing tick still counts", async () => {
+    store.runs = [run([{ pk: 11, guest_id: "G001", email: "neha@example.com" }])];
+    inbox.add("m1", "neha@example.com", "Re: [EV-01]", "yes, just me", at(40));
+    gemini.answers["yes, just me"] = L("accept");
+    await runTick({ ...deps, now: () => AFTER });
+    expect(mailer.sent.find((m) => m.subject === "[EV-01] Final headcount")!.text).toMatch(/^G001 \| ATTENDING \| 1$/m);
+  });
+
+  it("waits for a pre-close reply it can't read yet, then closes after the grace period", async () => {
+    store.runs = [run([{ pk: 11, guest_id: "G001", email: "neha@example.com" }])];
+    inbox.add("m1", "neha@example.com", "Re: [EV-01]", "yes", at(40));
+    gemini.answers["yes"] = "throw";
+    expect((await runTick({ ...deps, now: () => AFTER })).closed).toEqual([]);
+    const late = new Date(CLOSES.getTime() + CLOSE_GRACE_MS);
+    expect((await runTick({ ...deps, now: () => late })).closed).toEqual(["EV-01"]);
+  });
+
+  it("the Final headcount waits until every escalation has gone; nothing is sent twice", async () => {
+    setup();
+    mailer.failTo.add("host@example.com");
+    const r1 = await runTick({ ...deps, now: () => AFTER });
+    expect(r1.closed).toEqual(["EV-01"]);
+    expect(r1.final_sent).toEqual([]);
+    expect(mailer.sent.some((m) => m.to === "host@example.com")).toBe(false);
+
+    mailer.failTo.clear();
+    const r2 = await runTick({ ...deps, now: () => new Date(AFTER.getTime() + 120_000) });
+    expect(r2.escalations_sent).toBe(1);
+    expect(r2.final_sent).toEqual(["EV-01"]);
+    const hostMail = mailer.sent.filter((m) => m.to === "host@example.com").map((m) => m.subject);
+    expect(hostMail).toEqual(["[EV-01] ESCALATION [G004]", "[EV-01] Final headcount"]);
+    // guest emails went out in the first tick and are not repeated
+    expect(mailer.sent.filter((m) => m.to === "g1@example.com")).toHaveLength(1);
+  });
+
+  it("a failed confirmation is retried on the next tick", async () => {
+    setup();
+    mailer.failTo.add("g3@example.com");
+    await runTick({ ...deps, now: () => AFTER });
+    mailer.failTo.clear();
+    const r = await runTick({ ...deps, now: () => new Date(AFTER.getTime() + 120_000) });
+    expect(r.confirmations_sent).toBe(1);
+    expect(mailer.sent.filter((m) => m.to === "g3@example.com")).toHaveLength(1);
+    expect(mailer.sent.filter((m) => m.subject === "[EV-01] Final headcount")).toHaveLength(1);
+  });
+
+  it("does not close before the window closes", async () => {
+    setup();
+    const r = await runTick({ ...deps, now: () => new Date(CLOSES.getTime() - 1000) });
+    expect(r.closed).toEqual([]);
   });
 });

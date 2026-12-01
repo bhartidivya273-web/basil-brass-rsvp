@@ -6,7 +6,7 @@ export type StoredGuest = GuestRow & { pk: number };
 export type OutgoingLog = {
   eventPk: number | null;
   guestPk: number | null;
-  kind: "INVITATION" | "UPLOAD_PROBLEM";
+  kind: "INVITATION" | "UPLOAD_PROBLEM" | "REMINDER" | "ESCALATION" | "FINAL_HEADCOUNT" | "CONFIRMATION" | "WAITLIST";
   to: string;
   subject: string;
   text: string;
@@ -22,6 +22,18 @@ export type ActiveGuest = {
   status: import("./decide").GuestStatus;
   clarifications_sent: number;
   invite_sent_at: Date | null;
+  vip: boolean;
+  position: number;
+  plus_ones: number;
+  seats: number;
+  dietary: { guest: string[]; plus_ones: string[][] };
+  replied_at: Date | null;
+  reminders_sent: number;
+  last_email_at: Date | null;
+  /** Escalation email sent (silent VIP). */
+  escalated: boolean;
+  /** Confirmation or waitlist email sent at close. */
+  close_email_sent: boolean;
 };
 
 /** A RUNNING event (or one CLOSED in the last day, for logging late replies), with its guests in file order. */
@@ -32,8 +44,19 @@ export type ActiveRun = {
   status: "RUNNING" | "CLOSED";
   t0: Date;
   window_closes_at: Date;
+  capacity: number;
+  host_email: string;
+  reminder_gap_minutes: number;
+  final_sent: boolean;
   guests: ActiveGuest[];
 };
+
+/** What a successful send changes, recorded together with its log row. */
+export type SentEffect =
+  | { kind: "reminder"; guestPk: number }
+  | { kind: "escalation"; guestPk: number }
+  | { kind: "close_email"; guestPk: number }
+  | { kind: "final"; eventPk: number };
 
 /** An inbox message we looked at and will never look at again. Unknown senders keep no content. */
 export type SeenMessage = {
@@ -77,6 +100,13 @@ export interface TickStore {
   /** Guest update + reply log (+ clarification log) in one statement, so a reply is never half-applied. */
   applyReply(a: AppliedReply): Promise<void>;
   recordInviteSent(guestPk: number, at: Date, log: OutgoingLog): Promise<void>;
+  /**
+   * RUNNING → CLOSED with every guest's final status and seats, in one statement.
+   * Returns false (and changes nothing) if the event was not RUNNING, so a close happens once.
+   */
+  closeRun(eventPk: number, outcomes: { pk: number; status: string; seats: number }[]): Promise<boolean>;
+  /** Mark a send as done (reminder count, escalated, close email, final_sent) and log it, in one statement. */
+  markSent(effect: SentEffect, at: Date, log: OutgoingLog): Promise<void>;
 }
 
 /** Everything the upload flow needs from the database. */
