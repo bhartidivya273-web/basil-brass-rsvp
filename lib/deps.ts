@@ -2,7 +2,7 @@ import { neonStore } from "./neonStore";
 import { gmailApiMailer, type GmailConfig } from "./gmailApi";
 import { gmailInbox } from "./gmailRead";
 import { createGoogleAuth } from "./googleAuth";
-import { geminiInterpreter, type Interpreter } from "./gemini";
+import { FALLBACK_GEMINI_MODEL, geminiInterpreter, withFallback, type Interpreter } from "./gemini";
 import type { Store, TickStore } from "./store";
 import type { Inbox } from "./gmailRead";
 import type { Mailer } from "./types";
@@ -46,7 +46,14 @@ export function realTickDeps(): {
     store: neonStore(dbUrl),
     mailer: gmailApiMailer(gmail, { auth }),
     inbox: gmailInbox(gmail, { auth }),
-    interpreter: apiKey ? geminiInterpreter({ apiKey, model: process.env.GEMINI_MODEL?.trim() }) : null,
+    // Lite model first (10 s), then the full Flash model (18 s) for the same reply if needed:
+    // worst case 28 s, inside the tick's budget.
+    interpreter: apiKey
+      ? withFallback(
+          geminiInterpreter({ apiKey, model: process.env.GEMINI_MODEL?.trim(), timeoutMs: 10_000 }),
+          geminiInterpreter({ apiKey, model: FALLBACK_GEMINI_MODEL, timeoutMs: 18_000 }),
+        )
+      : null,
   };
 }
 

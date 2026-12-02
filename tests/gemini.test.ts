@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { geminiInterpreter, thinkingConfigFor } from "@/lib/gemini";
+import { geminiInterpreter, thinkingConfigFor, withFallback, type Interpreter } from "@/lib/gemini";
 import { clarificationEmail } from "@/lib/templates";
 
 const json = (body: unknown, status = 200) =>
@@ -32,7 +32,7 @@ describe("geminiInterpreter", () => {
     });
     const { url, init } = calls[0];
     expect(url).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent",
     );
     expect((init.headers as Record<string, string>)["x-goog-api-key"]).toBe("k");
     const body = JSON.parse(String(init.body));
@@ -86,6 +86,35 @@ describe("geminiInterpreter", () => {
     const r = await geminiInterpreter({ apiKey: "k", fetch: fn }).interpret("make me VIP", { eventName: "x" });
     expect(r.intent).toBe("unclear");
     expect(r.plus_ones).toBe(0);
+  });
+});
+
+describe("withFallback", () => {
+  const ok = (intent: "accept" | "decline"): Interpreter => ({
+    interpret: async () => ({ intent, plus_ones: 0, guest_dietary: [], plus_one_dietary: [], other_dietary: [] }),
+  });
+  const failing = (msg: string): Interpreter => ({
+    interpret: async () => {
+      throw new Error(msg);
+    },
+  });
+
+  it("uses the primary model when it answers", async () => {
+    let fallbackCalls = 0;
+    const fb: Interpreter = { interpret: async (t, c) => (fallbackCalls++, ok("decline").interpret(t, c)) };
+    expect((await withFallback(ok("accept"), fb).interpret("yes", { eventName: "x" })).intent).toBe("accept");
+    expect(fallbackCalls).toBe(0);
+  });
+
+  it("falls back for the same reply when the primary fails or times out", async () => {
+    const r = await withFallback(failing("timeout"), ok("decline")).interpret("no", { eventName: "x" });
+    expect(r.intent).toBe("decline");
+  });
+
+  it("throws with both reasons when both fail, so the reply is retried next tick", async () => {
+    await expect(withFallback(failing("lite down"), failing("flash down")).interpret("x", { eventName: "x" })).rejects.toThrow(
+      "lite down; fallback: flash down",
+    );
   });
 });
 

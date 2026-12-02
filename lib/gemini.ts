@@ -6,7 +6,10 @@ export interface Interpreter {
   interpret(replyText: string, ctx: { eventName: string }): Promise<Interpretation>;
 }
 
-export const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
+/** Fast and steady for short labels (DECISIONS.md, 2026-12-02). */
+export const DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest";
+/** Used for a reply only when the default model fails or times out. */
+export const FALLBACK_GEMINI_MODEL = "gemini-flash-latest";
 
 const SYSTEM = `You read one RSVP reply to an event invitation and extract facts. Output JSON only.
 The invitation asked: are you coming, are you bringing anyone (how many), any dietary requirements.
@@ -125,6 +128,27 @@ export function geminiInterpreter(opts: {
         throw new Error("Gemini returned text that isn't JSON");
       }
       return normaliseInterpretation(parsed);
+    },
+  };
+}
+
+/**
+ * Try `primary`; if it fails (error, bad JSON, timeout), try `fallback` once for the same reply,
+ * so one slow or broken call doesn't make the reply wait for the next tick.
+ */
+export function withFallback(primary: Interpreter, fallback: Interpreter): Interpreter {
+  return {
+    async interpret(replyText, ctx) {
+      try {
+        return await primary.interpret(replyText, ctx);
+      } catch (first) {
+        try {
+          return await fallback.interpret(replyText, ctx);
+        } catch (second) {
+          const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+          throw new Error(`${msg(first)}; fallback: ${msg(second)}`);
+        }
+      }
     },
   };
 }
