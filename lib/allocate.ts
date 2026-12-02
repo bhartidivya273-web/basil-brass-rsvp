@@ -16,18 +16,23 @@ export type Allocation = {
   total: number;
 };
 
+/** The order parties are considered: VIPs first, then by reply time, then file order. */
+export function seatingOrder<T extends Pick<Party, "vip" | "replied_at" | "position">>(parties: T[]): T[] {
+  return [...parties].sort(
+    (a, b) =>
+      Number(b.vip) - Number(a.vip) ||
+      a.replied_at.getTime() - b.replied_at.getTime() ||
+      a.position - b.position,
+  );
+}
+
 /**
  * Spec section 7, run once at window close. VIP parties first (by reply time), then the rest by
  * reply time. A party that doesn't fit is waitlisted whole, and the walk continues, so a later,
  * smaller party can still take the remaining seats. Never seats more than capacity.
  */
 export function allocate(parties: Party[], capacity: number): Allocation {
-  const order = [...parties].sort(
-    (a, b) =>
-      Number(b.vip) - Number(a.vip) ||
-      a.replied_at.getTime() - b.replied_at.getTime() ||
-      a.position - b.position,
-  );
+  const order = seatingOrder(parties);
   const attending: Allocation["attending"] = [];
   const waitlisted: Allocation["waitlisted"] = [];
   let total = 0;

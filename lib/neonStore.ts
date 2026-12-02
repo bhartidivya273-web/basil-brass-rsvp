@@ -1,7 +1,8 @@
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import type { EventInfo, GuestRow } from "./parseWorkbook";
-import type { ActiveRun, AppliedReply, OutgoingLog, SeenMessage, SentEffect, Store, StoredGuest, TickStore } from "./store";
+import type { ActiveRun, AppliedReply, EventDetails, OutgoingLog, SeenMessage, SentEffect, Store, StoredGuest, TickStore } from "./store";
 import { parseStoredDietary } from "./headcount";
+import type { ControlEvent, ControlSnapshot } from "./controlRoom";
 
 /**
  * Tables are created by the app on first use, so no one has to run SQL by hand.
@@ -74,13 +75,21 @@ const SCHEMA = [
   // Step 6: match replies by the Message-ID they quote.
   `ALTER TABLE messages ADD COLUMN IF NOT EXISTS rfc_message_id text`,
   `CREATE INDEX IF NOT EXISTS messages_rfc_message_id_idx ON messages (rfc_message_id)`,
+  // Enhanced workbook: optional venue details and the host's table preferences.
+  `ALTER TABLE events ADD COLUMN IF NOT EXISTS details jsonb`,
+  `ALTER TABLE guests ADD COLUMN IF NOT EXISTS preferred_table_id text`,
+  `ALTER TABLE guests ADD COLUMN IF NOT EXISTS group_label text`,
 ];
 
 /** Runs one parameterised SQL statement and returns its rows. */
 export type QueryFn = (text: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 
 export type SqlStore = Store &
-  TickStore & { ensureSchema(): Promise<void>; latestSnapshot(): Promise<StatusSnapshot> };
+  TickStore & {
+    ensureSchema(): Promise<void>;
+    latestSnapshot(): Promise<StatusSnapshot>;
+    controlRoom(): Promise<ControlSnapshot>;
+  };
 
 const toDate = (v: unknown): Date | null => (v === null || v === undefined ? null : new Date(v as string));
 
@@ -107,7 +116,7 @@ export function sqlStore(query: QueryFn): SqlStore {
   return {
     ensureSchema,
 
-    async createRun(event: EventInfo, guests: GuestRow[], t0: Date) {
+    async createRun(event: EventInfo, guests: GuestRow[], t0: Date, details?: EventDetails) {
       await ensureSchema();
       const closes = new Date(t0.getTime() + event.rsvp_window_minutes * 60_000);
       const payload = JSON.stringify(
@@ -117,6 +126,8 @@ export function sqlStore(query: QueryFn): SqlStore {
           email: g.email,
           is_vip: g.vip,
           position: g.position,
+          preferred_table_id: g.preferred_table_id ?? null,
+          group_label: g.group_label ?? null,
         })),
       );
       // One statement, so it is atomic: retire earlier runs, add the event, add its guests.
@@ -125,14 +136,14 @@ export function sqlStore(query: QueryFn): SqlStore {
            UPDATE events SET status = 'REPLACED' WHERE event_id = $1 AND status = 'RUNNING' RETURNING id
          ), ev AS (
            INSERT INTO events (event_id, name, capacity, host_email, reminder_gap_minutes, rsvp_window_minutes,
-                               t0, window_closes_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                               t0, window_closes_at, details)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10::jsonb)
            RETURNING id
          )
-         INSERT INTO guests (event_pk, guest_id, name, email, is_vip, position)
-         SELECT ev.id, g.guest_id, g.name, g.email, g.is_vip, g.position
+         INSERT INTO guests (event_pk, guest_id, name, email, is_vip, position, preferred_table_id, group_label)
+         SELECT ev.id, g.guest_id, g.name, g.email, g.is_vip, g.position, g.preferred_table_id, g.group_label
          FROM ev, jsonb_to_recordset($9::jsonb)
-           AS g(guest_id text, name text, email text, is_vip boolean, position integer)
+           AS g(guest_id text, name text, email text, is_vip boolean, position integer, preferred_table_id text, group_label text)
          RETURNING id, event_pk, position`,
         [
           event.event_id,
@@ -144,6 +155,7 @@ export function sqlStore(query: QueryFn): SqlStore {
           t0.toISOString(),
           closes.toISOString(),
           payload,
+          details ? JSON.stringify(details) : null,
         ],
       )) as unknown as { id: string | number; event_pk: string | number; position: number }[];
 
@@ -364,8 +376,75 @@ export function sqlStore(query: QueryFn): SqlStore {
 
     /**
      * The newest event that hasn't been replaced, with one line per guest in file order.
-     * Public, so it carries no names or email addresses.
+     * Public, so it carries guest IDs and names but never email addresses.
      */
+    /** The control room: richer guest rows and the message log (no addresses, no bodies). */
+    async controlRoom(): Promise<ControlSnapshot> {
+      await ensureSchema();
+      const [ev] = await sql.query(
+        `SELECT id, event_id, name, status, capacity, t0, window_closes_at, final_sent,
+                reminder_gap_minutes, rsvp_window_minutes, details
+         FROM events WHERE status <> 'REPLACED' ORDER BY created_at DESC, id DESC LIMIT 1`,
+      );
+      if (!ev) return { event: null, guests: [], messages: [] };
+      const iso = (v: unknown) => (v === null || v === undefined ? null : new Date(v as string).toISOString());
+      const [gs, ms] = await Promise.all([
+        sql.query(
+          `SELECT guest_id, name, is_vip, status, plus_ones, seats, dietary, invite_sent_at, reminders_sent,
+                  clarifications_sent, last_email_at, replied_at, opted_out, escalated, preferred_table_id, group_label
+           FROM guests WHERE event_pk = $1 ORDER BY position`,
+          [ev.id],
+        ),
+        sql.query(
+          `SELECT m.id, m.direction, m.kind, m.subject, m.created_at, g.guest_id
+           FROM messages m LEFT JOIN guests g ON g.id = m.guest_pk
+           WHERE m.event_pk = $1 AND m.kind NOT IN ('OURS', 'UNKNOWN_SENDER')
+           ORDER BY m.created_at DESC, m.id DESC LIMIT 400`,
+          [ev.id],
+        ),
+      ]);
+      return {
+        event: {
+          event_id: String(ev.event_id),
+          name: String(ev.name),
+          status: String(ev.status),
+          capacity: Number(ev.capacity),
+          t0: iso(ev.t0)!,
+          window_closes_at: iso(ev.window_closes_at)!,
+          final_sent: Boolean(ev.final_sent),
+          reminder_gap_minutes: Number(ev.reminder_gap_minutes),
+          rsvp_window_minutes: Number(ev.rsvp_window_minutes),
+          details: (ev.details ?? null) as ControlEvent["details"],
+        },
+        guests: gs.map((r) => ({
+          guest_id: String(r.guest_id),
+          name: String(r.name),
+          vip: Boolean(r.is_vip),
+          status: String(r.status),
+          plus_ones: Number(r.plus_ones),
+          seats: Number(r.seats),
+          dietary: parseStoredDietary(r.dietary),
+          invited_at: iso(r.invite_sent_at),
+          reminders_sent: Number(r.reminders_sent),
+          clarifications_sent: Number(r.clarifications_sent),
+          last_email_at: iso(r.last_email_at),
+          replied_at: iso(r.replied_at),
+          opted_out: Boolean(r.opted_out),
+          escalated: Boolean(r.escalated),
+          preferred_table_id: r.preferred_table_id === null || r.preferred_table_id === undefined ? null : String(r.preferred_table_id),
+          group_label: r.group_label === null || r.group_label === undefined ? null : String(r.group_label),
+        })),
+        messages: ms.map((r) => ({
+          id: Number(r.id),
+          direction: r.direction === "IN" ? ("IN" as const) : ("OUT" as const),
+          kind: String(r.kind),
+          guest_id: r.guest_id === null || r.guest_id === undefined ? null : String(r.guest_id),
+          subject: r.subject === null || r.subject === undefined ? null : String(r.subject),
+          at: iso(r.created_at)!,
+        })),
+      };
+    },
+
     async latestSnapshot(): Promise<StatusSnapshot> {
       await ensureSchema();
       const [ev] = await sql.query(
@@ -374,7 +453,7 @@ export function sqlStore(query: QueryFn): SqlStore {
       );
       if (!ev) return { event: null, guests: [] };
       const rows = await sql.query(
-        `SELECT guest_id, status, seats, invite_sent_at IS NOT NULL AS invited, is_vip, plus_ones, dietary
+        `SELECT guest_id, name, status, seats, invite_sent_at IS NOT NULL AS invited, is_vip, plus_ones, dietary
          FROM guests WHERE event_pk = $1 ORDER BY position`,
         [ev.id],
       );
@@ -390,6 +469,7 @@ export function sqlStore(query: QueryFn): SqlStore {
         },
         guests: rows.map((r) => ({
           guest_id: String(r.guest_id),
+          name: String(r.name),
           status: String(r.status),
           seats: Number(r.seats),
           invited: Boolean(r.invited),
@@ -414,6 +494,7 @@ export type StatusSnapshot = {
   } | null;
   guests: {
     guest_id: string;
+    name: string;
     status: string;
     seats: number;
     invited: boolean;

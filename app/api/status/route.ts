@@ -37,7 +37,7 @@ export async function GET(): Promise<Response> {
     gmail_signin,
     event: snapshot.event,
     lines: snapshot.guests.map((g) => `${g.guest_id} | ${g.status} | ${g.seats}`),
-    // Public page: guest IDs, statuses, party sizes and diets only; never names, emails or reply text.
+    // Public page: guest IDs and names, statuses, party sizes and diets; never emails or reply text.
     summary: snapshot.event ? hostSummary(snapshot.event.status, snapshot.event.capacity, snapshot.guests) : null,
     guests: snapshot.guests,
   });

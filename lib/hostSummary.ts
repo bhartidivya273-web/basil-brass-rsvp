@@ -1,9 +1,11 @@
 import { countDietary, HEADCOUNT_DIET_ORDER, type StoredDietary } from "./headcount";
 import type { DietaryTerm } from "./dietary";
 
-/** A guest as the host's live view sees it. Public page: IDs only, no names or emails. */
+/** A guest as the host's live view sees it. Public page: ID and name only, never email or reply text. */
 export type BoardGuest = {
   guest_id: string;
+  /** Optional so callers that only count (the summary) need no name. */
+  name?: string;
   status: string;
   vip: boolean;
   seats: number;

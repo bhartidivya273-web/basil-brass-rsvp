@@ -99,10 +99,50 @@ describe("sqlStore", () => {
     expect(snap.event).toMatchObject({ event_id: "EV-01", status: "RUNNING", capacity: 60 });
     expect(snap.event?.window_closes_at).toBe("2026-12-01T10:15:00.000Z");
     expect(snap.guests).toEqual([
-      { guest_id: "G001", status: "INVITED", seats: 0, invited: false, vip: true, plus_ones: 0, dietary: { guest: [], plus_ones: [] } },
-      { guest_id: "G002", status: "INVITED", seats: 0, invited: true, vip: false, plus_ones: 0, dietary: { guest: [], plus_ones: [] } },
+      { guest_id: "G001", name: "Neha", status: "INVITED", seats: 0, invited: false, vip: true, plus_ones: 0, dietary: { guest: [], plus_ones: [] } },
+      { guest_id: "G002", name: "Arjun", status: "INVITED", seats: 0, invited: true, vip: false, plus_ones: 0, dietary: { guest: [], plus_ones: [] } },
     ]);
-    expect(JSON.stringify(snap)).not.toMatch(/@|Neha|Arjun/);
+    // The public board shows names, but never an email address.
+    expect(JSON.stringify(snap)).not.toMatch(/@/);
+  });
+
+  it("control room: guest rows and a message log with no emails and no bodies", async () => {
+    expect(await store.controlRoom()).toEqual({ event: null, guests: [], messages: [] });
+    const run = await store.createRun(event, guests, T0);
+    await store.recordInviteSent(run.guests[0].pk, T0, {
+      eventPk: run.eventPk,
+      guestPk: run.guests[0].pk,
+      kind: "INVITATION",
+      to: "neha@example.com",
+      subject: "[EV-01] You're invited",
+      text: "secret body text",
+      messageId: null,
+    });
+    const room = await store.controlRoom();
+    expect(room.event).toMatchObject({ event_id: "EV-01", reminder_gap_minutes: 1.5, rsvp_window_minutes: 45 });
+    expect(room.guests.map((g) => [g.guest_id, g.name, g.vip, g.invited_at !== null])).toEqual([
+      ["G001", "Neha", true, true],
+      ["G002", "Arjun", false, false],
+    ]);
+    expect(room.messages).toEqual([
+      { id: expect.any(Number), direction: "OUT", kind: "INVITATION", guest_id: "G001", subject: "[EV-01] You're invited", at: T0.toISOString() },
+    ]);
+    expect(JSON.stringify(room)).not.toMatch(/@example|secret body/);
+  });
+
+  it("saves the venue, the event extras and each guest's table preference, and gives them back", async () => {
+    const venue = { name: "Orchid Hall", room: { width_m: 10, depth_m: 8 }, tables: [], seats: [], elements: [] };
+    const withPrefs = guests.map((g, i) => ({ ...g, preferred_table_id: i === 0 ? "T01" : null, group_label: i === 0 ? "Client team" : null }));
+    await store.createRun(event, withPrefs, T0, { extras: { venue_name: "Orchid Hall", event_type: "Client dinner", event_start_local: "10 Dec 2026, 7 PM", timezone: "Asia/Kolkata" }, venue });
+    const room = await store.controlRoom();
+    expect(room.event?.details?.extras?.venue_name).toBe("Orchid Hall");
+    expect(room.event?.details?.venue?.name).toBe("Orchid Hall");
+    expect(room.guests.map((g) => [g.guest_id, g.preferred_table_id, g.group_label])).toEqual([["G001", "T01", "Client team"], ["G002", null, null]]);
+    // The original two-sheet path stores nothing extra and still works.
+    await store.createRun({ ...event, event_id: "EV-02" }, guests, T0);
+    const plain = await store.controlRoom();
+    expect(plain.event?.details).toBeNull();
+    expect(plain.guests[0].preferred_table_id).toBeNull();
   });
 
   it("tick lock: one holder at a time, released by unlock, and an optional minimum gap", async () => {

@@ -19,3 +19,10 @@ Term 2 AI Mid term - Basil & Brass Events/
 
 # Local test lists with real addresses: never published
 Sample_Guest_List*.xlsx
+
+# QA harness output
+qa/reports/
+
+# Working notes with local paths and project ids: not published
+HANDOFF.md
+PROGRESS.md

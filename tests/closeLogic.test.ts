@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { allocate, type Party } from "@/lib/allocate";
+import { allocate, seatingOrder, type Party } from "@/lib/allocate";
 import { computeClose, reminderDue, type CloseGuest } from "@/lib/close";
 import { buildFinalHeadcount, countDietary, parseStoredDietary, type HeadcountGuest } from "@/lib/headcount";
 
@@ -11,6 +11,19 @@ const party = (pk: number, o: Partial<Party> = {}): Party => ({
   replied_at: t(pk),
   position: pk,
   ...o,
+});
+
+describe("seatingOrder", () => {
+  it("puts VIP parties first, then orders by reply time, then file order", () => {
+    const t = (m: number) => new Date(Date.UTC(2026, 11, 1, 9, m));
+    const order = seatingOrder([
+      { pk: 1, vip: false, replied_at: t(5), position: 0 },
+      { pk: 2, vip: true, replied_at: t(40), position: 1 },
+      { pk: 3, vip: false, replied_at: t(5), position: 2 },
+      { pk: 4, vip: false, replied_at: t(1), position: 3 },
+    ]);
+    expect(order.map((p) => p.pk)).toEqual([2, 4, 1, 3]);
+  });
 });
 
 describe("allocate (spec section 7)", () => {

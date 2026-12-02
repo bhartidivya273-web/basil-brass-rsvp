@@ -73,7 +73,7 @@ export async function handleUpload(bytes: Uint8Array, deps: UploadDeps): Promise
   const replyBy = new Date(t0.getTime() + event.rsvp_window_minutes * 60_000);
   let saved: { eventPk: number; guests: StoredGuest[] };
   try {
-    saved = await store.createRun(event, guests, t0);
+    saved = await store.createRun(event, guests, t0, { extras: parsed.extras, venue: parsed.venue });
   } catch {
     return base({ errors: [MSG_FLOW.saveFailed], warnings: parsed.warnings, event_id: event.event_id });
   }

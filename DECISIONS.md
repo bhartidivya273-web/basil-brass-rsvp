@@ -54,3 +54,38 @@ Every assumption and every answer to an open question, with date. Never delete o
 ## 2026-12-02
 
 - **Gemini: `gemini-flash-lite-latest` first, `gemini-flash-latest` as automatic fallback (Divya's decision).** In the 15-case rehearsal, `gemini-flash-latest` took 2 to 19 s per reply and a few calls passed the 25 s limit (retried safely on the next tick, but slow). Each reply now goes to the lite model first (10 s limit); if it fails or times out, the same reply goes straight to the full Flash model (18 s limit), worst case 28 s, inside the tick's budget. If both fail, nothing is saved and the reply is retried next tick, as before. `GEMINI_MODEL` can still override the first model. Not measured head-to-head: the private timing route couldn't authenticate because the `CRON_SECRET` saved in Vercel differs from the generated one (Vercel and cron-job.org match each other, so the cron works); that route was removed. Accuracy of the lite model is to be confirmed on the next real replies (host view + logs show model and time per call).
+
+## 2026-12-02 (After Hours redesign; Divya: "you take the call")
+
+- **Visual identity replaced: After Hours.** Midnight Navy #111323, Soft Ivory #F8F4EC, Vivid Tangerine #FF6333, Digital Lavender #B8B6F2. Landing story is navy-led with ivory bands (Input, Orchestration); the operations desk (upload, table, control room) is ivory with navy type and navy nav. Tangerine = actions, light trails and lit seats; lavender = interpretation (highlights, rim light, VIP ring). Status colours (ok, bad, info) are separate from the brand and always come with a label or icon.
+- **One page, not a separate dashboard route.** The upload form must stay on `/` (the grader and the QA harness look for it there). The theme flips from navy to ivory as you scroll into the desk. `/api/*` and all rules are unchanged.
+- **CSS 3D and SVG only; no Three.js** (keeps the page light and matches the earlier constraint). The brass banquet became a navy monolith with a lavender rim and tangerine seat lights.
+- **Fonts:** Instrument Serif (display, italic for emphasis) and Hanken Grotesk (interface).
+- **Contrast:** brand colours fail as text on ivory (tangerine 2.7:1, lavender 1.7:1), so on ivory they are fills only; text uses deep tones (#B23A12, #4A45A8). `tests/contrast.test.ts` holds 28 pairs at 4.5:1 or better.
+- **Repetition removed:** the hero's second template link and the "1 in 3" note (Chaos says it), and the table's guest list whenever the control room is showing (the register already lists every guest).
+
+## 2026-12-02 (Basil & Brass 2.0: Intelligent Event Command Centre)
+
+- **Palette and type replaced again** with the brief's recommended direction: pearl #F7F8FC, white, midnight #20243D, iris #7963D2, coral #FF806C; Manrope (headings), Inter (body, tabular numerals), Instrument Serif for the wordmark and editorial moments. Status colours are separate and always paired with a label or glyph.
+- **Enhanced workbook is optional and tolerant.** Problems in Tables/Seats/Venue_Layout/Demo_Replies are reported as issues with sheet, row, field and fix, never block invitations, and set the venue to null so an illustrative map is used and labelled. venue_capacity is never altered.
+- **Planned seats are preferences.** Attendance is decided by the case's rules (layer 1); `lib/seating.ts` (layer 2) then places attending parties, searching for a packing that seats every party together. If none exists it reports a placement exception and never changes attendance.
+- **Review step is validate-only** (`POST /api/upload?mode=validate`): nothing saved, nothing sent. Launch is the existing upload. A mandatory-data failure only emails the host when the host presses "Email these problems to the host", so repeated checking cannot spam. Launching an event ID that is already running needs an explicit confirmation.
+- **Sandbox reader is a rule-based stand-in for the AI**, labelled everywhere it appears; it reads conservatively and returns "unclear" rather than guessing. Rules (decide, computeClose, reminders, clarification) are the live code.
+- **Live workspace never shows reply or email text** (public, no login). The drawer shows structured extraction and the rule explanation; sandbox shows full text.
+- **"None stated", not "no requirement".** A reply cannot distinguish "no requirement" from "didn't say", so the product never claims the former.
+- **Delivery is never claimed.** Sent means the mail server accepted it.
+- **PDF export is the browser's print-to-PDF** with a print stylesheet (reliable, no new dependency).
+- **The supplied enhanced workbook could not be read** (Downloads permission); a fixture built from the brief's schema (`fixtures/enhanced-sample.xlsx`, also `public/template-enhanced.xlsx`) is used. Its sample scenario yields 14 requested, 12 allocated, one waitlisted party of 2 and one escalated VIP, derived by the rules.
+
+## 2026-12-02 (Contemporary Event Luxury palette; Divya: autonomous design judgement)
+
+- **Palette replaced** (65:20:10:5): warm ivory #FFF8F3 ground, aubergine #39243F for navigation and type (sidebar deepened to #2F1C35 so it reads apart from the welcome band), sunset coral #F47C6C for primary actions and signature motion, soft lilac #C9B5E8 for secondary highlights and depth, white for elevated surfaces. Lilac text/fills that need contrast use deeper tones (#5D3F8F, #8A68BD). Status colours (green, amber, red, blue, grey) are unchanged and separate.
+- **Welcome is aubergine and cinematic** (dark signature animation, lilac and coral orbs, coral motion) and opens onto the light workspace; the workspace stays ivory and white.
+- **Venue floor plan is dressed:** floral centrepieces (lilac, coral, ivory petals, muted leaves), place settings (plate, charger ring, fork, knife, lilac napkin, glass), a table name tag, a warm plank floor, stage with lilac trim. Chair colours: aubergine confirmed, lilac provisional, with glyphs so colour is never the only signal.
+- **Page titles use the serif** (editorial); numbers and UI stay in Manrope/Inter with tabular figures.
+- Contrast tests updated to the new tokens (24 pairs, all pass).
+
+- **Light motion (2026-12-02):** page titles rise in word by word, metric numbers count up when a page opens and ease to new values, header lines fade when they change, cards cascade in once per page. Seating fills in by itself: the Venue page replays the allocation on first view with no click, and the compact maps on the command centre and final report seat themselves once when scrolled into view. Replay and Skip remain. All of it is off under reduced motion, and unchanged data is never re-animated.
+
+- **3D seating and more text motion (2026-12-02):** the venue has a 2D plan / 3D view toggle. The 3D view is SVG from the same data, with no 3D engine: a fixed-tilt camera that orbits the room (drag or the rotate buttons), extruded tables with cloth skirts, florals and place settings, extruded chairs, a stage, buffet and walls, depth-sorted. Hover, select, search and filters work the same in both views, and each chair carries an upright badge with initials, a state glyph and a VIP star. Text: the welcome headline reveals word by word with a coral underline sweep, card headings wipe in, the allocation narration types out, and the final headcount counts up. All off under reduced motion.
+- **3D is the default seating view** everywhere a venue map appears (venue page, command centre, final report, create-event preview); the 2D plan is one click away.

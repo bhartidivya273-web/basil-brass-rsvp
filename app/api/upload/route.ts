@@ -1,6 +1,7 @@
 import { handleUpload } from "@/lib/uploadFlow";
 import { realDeps } from "@/lib/deps";
 import { renderUploadHtml } from "@/lib/uploadHtml";
+import { previewWorkbook } from "@/lib/preview";
 import type { UploadResult } from "@/lib/types";
 
 export type { UploadResult } from "@/lib/types";
@@ -72,6 +73,11 @@ export async function POST(req: Request): Promise<Response> {
       return respond(req, HANDLED_PROBLEM, { errors: [NO_FILE] });
     }
     if (!bytes) return respond(req, HANDLED_PROBLEM, { errors: [NO_FILE] });
+
+    // Review step: read and check the file, save nothing, send nothing.
+    if (new URL(req.url).searchParams.get("mode") === "validate") {
+      return Response.json(previewWorkbook(bytes));
+    }
 
     const result = await handleUpload(bytes, {
       ...realDeps(),
