@@ -54,6 +54,9 @@ function useNow(ms: number): Date {
   return n;
 }
 
+/** How often an open live page checks for replies and updates itself. */
+const AUTO_CHECK_MS = 15_000;
+
 export default function App() {
   const [page, setPage] = useState<Page>("command");
   const [collapsed, setCollapsed] = useState(false);
@@ -128,8 +131,9 @@ export default function App() {
   };
 
   // Live
-  const loadLive = useCallback(async () => {
-    setLiveBusy("load");
+  // quiet: a background update, so no busy state on the buttons.
+  const loadLive = useCallback(async (quiet = false) => {
+    if (!quiet) setLiveBusy("load");
     setLiveError("");
     try {
       const r = await fetch("/api/control", { cache: "no-store" });
@@ -151,17 +155,49 @@ export default function App() {
       setLiveError("Your event couldn't load. Check your connection and try again.");
       return false;
     } finally {
-      setLiveBusy("");
+      if (!quiet) setLiveBusy("");
     }
   }, []);
 
+  // Automatic: while a live event is open, the page itself asks the server to read new replies
+  // every AUTO_CHECK_MS and then shows the result, so nobody has to press a button or reload.
+  // The server allows one check per 30 s under a lock, so extra tabs never double-process.
+  // It stops asking once the Final headcount is sent; the 2-minute cron covers a closed tab.
+  const finalSentRef = useRef(false);
+  finalSentRef.current = !!control?.event?.final_sent;
+  const isLive = !!control && !cfg;
   useEffect(() => {
-    if (!control || cfg) return;
-    timer.current = setInterval(() => void loadLive(), 30_000);
+    if (!isLive) return;
+    let running = false;
+    const step = async () => {
+      if (running || document.hidden) return;
+      running = true;
+      try {
+        if (!finalSentRef.current) {
+          try {
+            const r = await fetch("/api/tick", { method: "POST" });
+            const t = (await r.json()) as TickSummary;
+            if (t.ran) setTick(t);
+          } catch {
+            // The next round, or the cron, tries again.
+          }
+        }
+        await loadLive(true);
+      } finally {
+        running = false;
+      }
+    };
+    void step();
+    timer.current = setInterval(() => void step(), AUTO_CHECK_MS);
+    const onShow = () => {
+      if (!document.hidden) void step();
+    };
+    document.addEventListener("visibilitychange", onShow);
     return () => {
       if (timer.current) clearInterval(timer.current);
+      document.removeEventListener("visibilitychange", onShow);
     };
-  }, [control, cfg, loadLive]);
+  }, [isLive, loadLive]);
 
   async function openLive() {
     setCfg(null);
@@ -276,9 +312,11 @@ export default function App() {
             )}
             {mode === "live" && (
               <>
-                <span className="muted small">{updatedAt ? `Updated ${clock(updatedAt)}` : ""}</span>
-                <button type="button" className="btn btn-quiet btn-sm" onClick={() => void loadLive()} disabled={liveBusy !== ""}>{liveBusy === "load" ? "Refreshing…" : "Refresh"}</button>
-                <button type="button" className="btn btn-primary btn-sm" onClick={() => void check()} disabled={liveBusy !== ""}>{liveBusy === "check" ? "Checking…" : "Check replies now"}</button>
+                <span className="muted small" aria-live="polite">
+                  {closed && control?.event?.final_sent ? "Final headcount sent" : "Updates automatically"}
+                  {updatedAt ? ` · ${clock(updatedAt)}` : ""}
+                </span>
+                <button type="button" className="btn btn-quiet btn-sm" onClick={() => void check()} disabled={liveBusy !== ""} title="Optional: replies are checked automatically">{liveBusy === "check" ? "Checking…" : "Check now"}</button>
               </>
             )}
             {mode === "none" && <button type="button" className="btn btn-quiet btn-sm" onClick={() => void openLive()} disabled={liveBusy !== ""}>{liveBusy === "load" ? "Loading…" : "Open the running event"}</button>}
