@@ -191,9 +191,21 @@ export function GuestDrawer({ view, id, onClose }: { view: EventView; id: string
                 </div>
               ) : sandbox ? (
                 <p className="muted">No reply yet.</p>
-              ) : (
-                <p className="muted">Reply text is kept private and is not shown on this shared workspace. What was extracted and decided is below.</p>
-              )}
+              ) : (() => {
+                const said = view.messages.filter((m) => m.guest_id === g.guest_id && m.direction === "IN" && m.body).sort((x, y) => x.at.localeCompare(y.at));
+                return said.length > 0 ? (
+                  <div className="stack" style={{ gap: 8 }}>
+                    {said.map((m, i) => (
+                      <div key={m.id}>
+                        <p className="quote">{m.body}</p>
+                        <p className="muted small" style={{ marginTop: 3 }}>Reply {i + 1}, {dayTime(m.at)}{m.state === "ignored" ? " · not counted (arrived too late)" : ""}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="muted">No reply yet.</p>
+                );
+              })()}
             </div>
             <div className="flow-step is-ai">
               <span className="flow-n">2</span>

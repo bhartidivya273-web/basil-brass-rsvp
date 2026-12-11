@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { HOST_KINDS } from "@/lib/controlRoom";
 import { DIET_META } from "@/lib/dietaryReport";
 import type { EventView, ViewGuest, ViewMessage } from "@/lib/view";
 import { Badge, StatusBadge, clock, dayTime, kindLabel } from "./ui";
@@ -163,7 +164,7 @@ export default function Comms({ view, openGuest }: { view: EventView; openGuest:
                 const fold = m.direction === "OUT" && !!active.guest && idx < active.msgs.length - 1;
                 const head = (
                   <div className="msg-h">
-                    <span><Badge tone={m.direction === "IN" ? "iris" : "grey"}>{m.direction === "IN" ? "Received" : "Sent"}</Badge> <b>{kindLabel(m.kind)}</b></span>
+                    <span><Badge tone={m.direction === "IN" ? "iris" : HOST_KINDS.has(m.kind) ? "coral" : "grey"}>{m.direction === "IN" ? "Received" : HOST_KINDS.has(m.kind) ? "Sent to host" : "Sent to guest"}</Badge> <b>{kindLabel(m.kind)}</b></span>
                     <span>{dayTime(m.at)} · {m.state === "simulated" ? "Simulated" : m.state === "ignored" ? "Ignored" : m.direction === "IN" ? "Received" : "Sent"}</span>
                   </div>
                 );
