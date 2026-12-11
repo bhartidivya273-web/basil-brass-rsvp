@@ -1388,6 +1388,27 @@ button.metric:hover {
   align-content: start;
   gap: 12px;
   padding: 18px;
+  max-height: 680px;
+  overflow-y: auto;
+}
+
+.msg-fold summary {
+  display: grid;
+  gap: 4px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.msg-fold summary::-webkit-details-marker {
+  display: none;
+}
+
+.msg-fold .msg-more {
+  color: var(--iris, inherit);
+}
+
+.msg-fold[open] .msg-more {
+  display: none;
 }
 
 .msg {

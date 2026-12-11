@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DIET_META } from "@/lib/dietaryReport";
 import type { EventView, ViewGuest, ViewMessage } from "@/lib/view";
 import { Badge, StatusBadge, clock, dayTime, kindLabel } from "./ui";
@@ -82,6 +82,12 @@ export default function Comms({ view, openGuest }: { view: EventView; openGuest:
   const needle = q.trim().toLowerCase();
   const list = convs.filter((c) => pass(c) && (!needle || c.name.toLowerCase().includes(needle) || c.id.toLowerCase().includes(needle)));
   const active = convs.find((c) => c.id === sel) ?? list[0] ?? null;
+  // Open a conversation at its latest message, like a mail app.
+  const pane = useRef<HTMLDivElement>(null);
+  const activeId = active?.id;
+  useEffect(() => {
+    if (pane.current) pane.current.scrollTop = pane.current.scrollHeight;
+  }, [activeId]);
 
   const FILTERS: { k: F; l: string }[] = [
     { k: "all", l: "All" },
@@ -139,7 +145,7 @@ export default function Comms({ view, openGuest }: { view: EventView; openGuest:
           })}
         </div>
 
-        <div className="inbox-r">
+        <div className="inbox-r" ref={pane}>
           {!active ? (
             <div className="empty"><h2>Select a conversation</h2><p>Every email sent to a guest and every reply, in order.</p></div>
           ) : (
@@ -151,19 +157,36 @@ export default function Comms({ view, openGuest }: { view: EventView; openGuest:
                 </div>
                 {active.guest && <button type="button" className="btn btn-quiet btn-sm" onClick={() => openGuest(active.id)}>Open guest record</button>}
               </div>
-              {active.msgs.map((m) => {
+              {active.msgs.map((m, idx) => {
                 const rec = m.kind === "REPLY" || m.state === "ignored" ? active.guest?.replies?.find((r) => r.text === m.body) : undefined;
+                // Guests' replies and the newest email stay open; earlier emails we sent fold to one line.
+                const fold = m.direction === "OUT" && !!active.guest && idx < active.msgs.length - 1;
+                const head = (
+                  <div className="msg-h">
+                    <span><Badge tone={m.direction === "IN" ? "iris" : "grey"}>{m.direction === "IN" ? "Received" : "Sent"}</Badge> <b>{kindLabel(m.kind)}</b></span>
+                    <span>{dayTime(m.at)} · {m.state === "simulated" ? "Simulated" : m.state === "ignored" ? "Ignored" : m.direction === "IN" ? "Received" : "Sent"}</span>
+                  </div>
+                );
+                const body = m.body ? <div className="msg-b" style={m.kind === "FINAL_HEADCOUNT" ? { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12.5 } : undefined}>{rec && m.direction === "IN" ? <Marked text={m.body} ranges={rec.highlights} /> : m.body}</div> : <p className="muted small">No text was stored for this email.</p>;
                 return (
                   <div key={m.id} className="stack" style={{ gap: 8 }}>
+                    {fold ? (
+                      <details className="msg out msg-fold">
+                        <summary>
+                          {head}
+                          {m.subject && <b style={{ fontSize: 13.5 }}>{m.subject}</b>}
+                          <span className="muted small msg-more">Show email</span>
+                        </summary>
+                        {body}
+                      </details>
+                    ) : (
                     <div className={`msg ${m.direction === "IN" ? "in" : "out"}`}>
-                      <div className="msg-h">
-                        <span><Badge tone={m.direction === "IN" ? "iris" : "grey"}>{m.direction === "IN" ? "Received" : "Sent"}</Badge> <b>{kindLabel(m.kind)}</b></span>
-                        <span>{dayTime(m.at)} · {m.state === "simulated" ? "Simulated" : m.state === "ignored" ? "Ignored" : m.direction === "IN" ? "Received" : "Sent"}</span>
-                      </div>
+                      {head}
                       {m.subject && <b style={{ fontSize: 13.5 }}>{m.subject}</b>}
-                      {m.body ? <div className="msg-b" style={m.kind === "FINAL_HEADCOUNT" ? { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12.5 } : undefined}>{rec && m.direction === "IN" ? <Marked text={m.body} ranges={rec.highlights} /> : m.body}</div> : <p className="muted small">No text was stored for this email.</p>}
+                      {body}
                       {m.note && <p className="callout warn small">{m.note}</p>}
                     </div>
+                    )}
                     {!sandbox && m.direction === "IN" && active.guest && (() => {
                       const o = liveOutcome(m, active.msgs, active.guest, view.event.closed);
                       return (
