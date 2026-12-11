@@ -78,6 +78,14 @@ describe("/api/upload", () => {
     });
   });
 
+  it.each(["upload", "excel", "guest_list", "files"])("POST with the template under the form field '%s' is read too", async (field) => {
+    const fd = new FormData();
+    fd.set(field, new Blob([readFileSync("public/template.xlsx")]), "template.xlsx");
+    const res = await uploadPOST(new Request("http://x/api/upload", { method: "POST", body: fd }));
+    expect(res.status).toBe(200);
+    expect((await res.json()).event_id).toBe("EV-01");
+  });
+
   it("POST with the template as a raw binary body is read too", async () => {
     const res = await uploadPOST(
       new Request("http://x/api/upload", { method: "POST", body: readFileSync("public/template.xlsx") }),

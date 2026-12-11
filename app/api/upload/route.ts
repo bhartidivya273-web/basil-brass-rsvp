@@ -54,7 +54,18 @@ async function readUpload(req: Request): Promise<Uint8Array | null> {
   const type = req.headers.get("content-type") ?? "";
   if (type.toLowerCase().includes("multipart/form-data")) {
     const form = await req.formData();
-    const file = form.get("file");
+    // The documented field is `file`. A client that names it something else (upload, excel,
+    // guest_list...) still works: fall back to the first file part in the form.
+    let file: FormDataEntryValue | null = form.get("file");
+    if (!(file instanceof File)) {
+      file = null;
+      for (const value of form.values()) {
+        if (value instanceof File) {
+          file = value;
+          break;
+        }
+      }
+    }
     // A browser sends an empty, unnamed file when nothing was chosen.
     if (!(file instanceof File) || (file.size === 0 && !file.name)) return null;
     // A chosen file that is empty is passed on, and the parser calls it unreadable.

@@ -59,7 +59,7 @@ export default function CreateEvent({
   }
 
   // Choosing or dropping a file only selects it. The host (or a script) then presses
-  // "Upload and review" or "Send invitations now"; nothing moves on by itself.
+  // "Upload" or "Preview first"; nothing moves on by itself.
   function pick(files: FileList | null) {
     const f = files?.[0];
     if (!f) return;
@@ -130,7 +130,7 @@ export default function CreateEvent({
           <div className="grid-2">
             {/* A real form: without JavaScript (a script, or a click before the page has loaded) the
                 browser posts the file straight to /api/upload and gets the server's result page.
-                With JavaScript, submitting opens the Review step instead, and nothing is sent until Launch. */}
+                With JavaScript the same buttons work in place: Upload sends, Preview first opens the Review step. */}
             <form
               className="stack"
               method="post"
@@ -143,10 +143,11 @@ export default function CreateEvent({
                   input.current?.click();
                   return;
                 }
-                // "Send invitations now" skips the Review step; the other button opens it.
-                const sendNow = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "send";
-                if (sendNow) void launch(f);
-                else void review(f);
+                // Only "Preview first" opens the Review step. "Upload", the Enter key and a scripted
+                // submit with no button all send, as an upload should.
+                const preview = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "review";
+                if (preview) void review(f);
+                else void launch(f);
               }}
             >
               <label
@@ -165,7 +166,7 @@ export default function CreateEvent({
               >
                 <span style={{ color: "var(--iris)" }}>{I.upload}</span>
                 <b style={{ fontFamily: "var(--head)", fontSize: 16 }}>{busy ? "Working on your file…" : file ? file.name : "Drop your guest list here"}</b>
-                <span className="muted">{file ? "File selected. Choose a button below. Replace it by dropping or choosing another." : "or choose an .xlsx file. Nothing is sent until you press a button."}</span>
+                <span className="muted">{file ? "File selected. Choose a button below. Replace it by dropping or choosing another." : "or choose an .xlsx file, then press Upload."}</span>
                 <input ref={input} id="file" name="file" type="file" accept=".xlsx" className="sr-only" disabled={busy} onChange={(e) => pick(e.target.files)} />
               </label>
               {error && <p className="callout bad" role="alert">{error}</p>}
@@ -177,20 +178,22 @@ export default function CreateEvent({
                 </div>
               )}
               <div className="cta" style={{ marginTop: 0 }}>
-                <button type="submit" name="mode" value="review" className="btn btn-primary" disabled={busy}>
-                  {busy ? "Working…" : "Upload and review"}
+                {/* "Upload" is first, so it is also the default submit (Enter key, scripts, no JavaScript).
+                    It does what the brief says an upload does: invitations go out straight away. */}
+                <button type="submit" name="mode" value="send" className="btn btn-primary" disabled={busy}>
+                  {busy ? "Sending invitations…" : "Upload"}
                 </button>
-                <button type="submit" name="mode" value="send" className="btn btn-quiet" disabled={busy}>
-                  Send invitations now
+                <button type="submit" name="mode" value="review" className="btn btn-quiet" disabled={busy}>
+                  Preview first (sends nothing)
                 </button>
                 <a className="btn btn-quiet" href="/template.xlsx" download>Download the template</a>
                 <a className="btn btn-quiet" href="/template-enhanced.xlsx" download>Download the venue template</a>
                 <button type="button" className="btn btn-ghost" onClick={onSample}>{I.play} Explore a sample event</button>
               </div>
               <p className="muted small" style={{ margin: 0 }}>
-                <b>Upload and review</b> shows what was read and sends nothing until you launch.{" "}
-                <b>Send invitations now</b> skips the review: if the file is valid, every guest is invited straight away
-                (a running event with the same ID is replaced). A broken file is never sent to guests.
+                <b>Upload</b> invites every guest straight away if the file is valid (a running event with the same ID
+                is replaced). A broken file is never sent to guests: the problems are shown here and emailed to the host.{" "}
+                <b>Preview first</b> shows what was read and sends nothing until you press Launch invitations.
               </p>
             </form>
             <div className="card">
@@ -209,6 +212,13 @@ export default function CreateEvent({
 
       {(step === "review" || step === "launch") && preview && (
         <ReviewPanel preview={preview} file={file} step={step} layoutChoice={layoutChoice} setLayoutChoice={setLayoutChoice} sameEvent={sameEvent} confirmReplace={confirmReplace} setConfirmReplace={setConfirmReplace} />
+      )}
+
+      {step === "review" && preview?.ok && (
+        <p className="callout warn" role="status" style={{ margin: 0 }}>
+          <b>Nothing has been sent yet.</b> This is a preview. Press <b>Continue to launch</b>, then{" "}
+          <b>Launch invitations</b>, to email your guests.
+        </p>
       )}
 
       {step === "review" && preview && (
@@ -291,7 +301,7 @@ function ReviewPanel({
     <div className="stack">
       <div className="grid-2e">
         <div className="card">
-          <div className="card-h"><h2>What was read</h2>{preview.ok ? <Badge tone="ok">Ready</Badge> : <Badge tone="bad">Needs fixing</Badge>}</div>
+          <div className="card-h"><h2>What was read</h2>{preview.ok ? <Badge tone="warn">Preview: not sent yet</Badge> : <Badge tone="bad">Needs fixing</Badge>}</div>
           <ul className="list" aria-label="Checks">
             {rows.map((r, i) => (
               <li key={i} className="check-row" style={{ "--i": i } as React.CSSProperties}>
