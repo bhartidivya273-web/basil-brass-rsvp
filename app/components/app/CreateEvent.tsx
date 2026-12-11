@@ -63,13 +63,16 @@ export default function CreateEvent({
     if (f) void review(f);
   }
 
-  async function launch() {
-    if (!file) return;
+  async function launch(direct?: File) {
+    const f = direct ?? file;
+    if (!f) return;
+    if (direct) setFile(direct);
     setBusy(true);
     setError("");
+    setLaunched(null);
     try {
       const form = new FormData();
-      form.set("file", file);
+      form.set("file", f);
       const res = await fetch("/api/upload", { method: "POST", body: form });
       const result = (await res.json()) as UploadResult;
       setLaunched(result);
@@ -131,8 +134,14 @@ export default function CreateEvent({
               onSubmit={(e) => {
                 e.preventDefault();
                 const f = input.current?.files?.[0] ?? file;
-                if (f) void review(f);
-                else input.current?.click();
+                if (!f) {
+                  input.current?.click();
+                  return;
+                }
+                // "Send invitations now" skips the Review step; the other button opens it.
+                const sendNow = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "send";
+                if (sendNow) void launch(f);
+                else void review(f);
               }}
             >
               <label
@@ -155,14 +164,29 @@ export default function CreateEvent({
                 <input ref={input} id="file" name="file" type="file" accept=".xlsx" className="sr-only" disabled={busy} onChange={(e) => pick(e.target.files)} />
               </label>
               {error && <p className="callout bad" role="alert">{error}</p>}
+              {launched && !launched.ok && (
+                <div className="callout bad" role="alert">
+                  <b>Nothing was sent to guests.</b>
+                  <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{launched.errors.map((m, i) => <li key={i}>{m}</li>)}</ul>
+                  {launched.warnings.map((w, i) => <p key={i} style={{ margin: "6px 0 0" }}>{w}</p>)}
+                </div>
+              )}
               <div className="cta" style={{ marginTop: 0 }}>
-                <button type="submit" className="btn btn-primary" disabled={busy}>
-                  {busy ? "Checking your file…" : "Upload guest list"}
+                <button type="submit" name="mode" value="review" className="btn btn-primary" disabled={busy}>
+                  {busy ? "Working…" : "Upload and review"}
+                </button>
+                <button type="submit" name="mode" value="send" className="btn btn-quiet" disabled={busy}>
+                  Send invitations now
                 </button>
                 <a className="btn btn-quiet" href="/template.xlsx" download>Download the template</a>
                 <a className="btn btn-quiet" href="/template-enhanced.xlsx" download>Download the venue template</a>
                 <button type="button" className="btn btn-ghost" onClick={onSample}>{I.play} Explore a sample event</button>
               </div>
+              <p className="muted small" style={{ margin: 0 }}>
+                <b>Upload and review</b> shows what was read and sends nothing until you launch.{" "}
+                <b>Send invitations now</b> skips the review: if the file is valid, every guest is invited straight away
+                (a running event with the same ID is replaced). A broken file is never sent to guests.
+              </p>
             </form>
             <div className="card">
               <div className="card-h"><h2>What the file needs</h2></div>
