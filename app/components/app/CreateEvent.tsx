@@ -58,9 +58,14 @@ export default function CreateEvent({
     }
   }
 
+  // Choosing or dropping a file only selects it. The host (or a script) then presses
+  // "Upload and review" or "Send invitations now"; nothing moves on by itself.
   function pick(files: FileList | null) {
     const f = files?.[0];
-    if (f) void review(f);
+    if (!f) return;
+    setFile(f);
+    setError("");
+    setLaunched(null);
   }
 
   async function launch(direct?: File) {
@@ -159,8 +164,8 @@ export default function CreateEvent({
                 }}
               >
                 <span style={{ color: "var(--iris)" }}>{I.upload}</span>
-                <b style={{ fontFamily: "var(--head)", fontSize: 16 }}>{busy ? "Checking your file…" : "Drop your guest list here"}</b>
-                <span className="muted">or choose an .xlsx file. Nothing is sent until you launch.</span>
+                <b style={{ fontFamily: "var(--head)", fontSize: 16 }}>{busy ? "Working on your file…" : file ? file.name : "Drop your guest list here"}</b>
+                <span className="muted">{file ? "File selected. Choose a button below. Replace it by dropping or choosing another." : "or choose an .xlsx file. Nothing is sent until you press a button."}</span>
                 <input ref={input} id="file" name="file" type="file" accept=".xlsx" className="sr-only" disabled={busy} onChange={(e) => pick(e.target.files)} />
               </label>
               {error && <p className="callout bad" role="alert">{error}</p>}
@@ -216,7 +221,7 @@ export default function CreateEvent({
           ) : (
             <button type="button" className="btn btn-quiet" onClick={() => void launch()} disabled={busy} title="Emails these problems to the host. No guest is emailed.">Email these problems to the host</button>
           )}
-          <input type="file" accept=".xlsx" className="sr-only" ref={input} onChange={(e) => pick(e.target.files)} aria-label="Replace the file" />
+          <input type="file" accept=".xlsx" className="sr-only" ref={input} onChange={(e) => { const f = e.target.files?.[0]; if (f) void review(f); }} aria-label="Replace the file" />
         </div>
       )}
 
