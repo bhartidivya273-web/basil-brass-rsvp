@@ -120,7 +120,21 @@ export default function CreateEvent({
       {step === "upload" && (
         <>
           <div className="grid-2">
-            <div className="stack">
+            {/* A real form: without JavaScript (a script, or a click before the page has loaded) the
+                browser posts the file straight to /api/upload and gets the server's result page.
+                With JavaScript, submitting opens the Review step instead, and nothing is sent until Launch. */}
+            <form
+              className="stack"
+              method="post"
+              action="/api/upload"
+              encType="multipart/form-data"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const f = input.current?.files?.[0] ?? file;
+                if (f) void review(f);
+                else input.current?.click();
+              }}
+            >
               <label
                 htmlFor="file"
                 className={`drop${over ? " is-over" : ""}`}
@@ -142,11 +156,14 @@ export default function CreateEvent({
               </label>
               {error && <p className="callout bad" role="alert">{error}</p>}
               <div className="cta" style={{ marginTop: 0 }}>
+                <button type="submit" className="btn btn-primary" disabled={busy}>
+                  {busy ? "Checking your file…" : "Upload guest list"}
+                </button>
                 <a className="btn btn-quiet" href="/template.xlsx" download>Download the template</a>
                 <a className="btn btn-quiet" href="/template-enhanced.xlsx" download>Download the venue template</a>
                 <button type="button" className="btn btn-ghost" onClick={onSample}>{I.play} Explore a sample event</button>
               </div>
-            </div>
+            </form>
             <div className="card">
               <div className="card-h"><h2>What the file needs</h2></div>
               <dl className="kv" style={{ gridTemplateColumns: "7.5em minmax(0,1fr)" }}>
