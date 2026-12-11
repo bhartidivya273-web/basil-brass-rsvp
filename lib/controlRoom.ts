@@ -3,8 +3,9 @@ import type { EventExtras, Venue } from "./venue";
 
 /**
  * The host's control room: one row per guest, the message log, and a timeline built only from
- * what really happened. Public page, so it carries names and IDs but never email addresses,
- * reply text or email bodies.
+ * what really happened. Public page (no login). By the host's decision (DECISIONS.md, 2026-12-11)
+ * it shows the text of every email sent and every reply received, but never an email address:
+ * addresses inside that text are masked with maskEmails().
  */
 
 export type ControlGuest = {
@@ -32,8 +33,17 @@ export type ControlMessage = {
   kind: string;
   guest_id: string | null;
   subject: string | null;
+  /** The email or reply text, with any email address masked. Null if none was stored. */
+  body?: string | null;
   at: string;
 };
+
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+
+/** Replaces every email address in `text` with "[email hidden]". */
+export function maskEmails(text: string): string {
+  return text.replace(EMAIL_RE, "[email hidden]");
+}
 
 export type ControlEvent = {
   event_id: string;

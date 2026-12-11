@@ -260,7 +260,7 @@ export function liveToView(control: ControlSnapshot, now: Date = new Date()): Ev
     group_label: g.group_label,
   }));
   const messages: ViewMessage[] = control.messages
-    .map((m) => ({ id: m.id, direction: m.direction, kind: m.kind, guest_id: m.guest_id, subject: m.subject, body: null, at: m.at, state: (m.direction === "OUT" ? "sent" : m.kind === "LATE" || m.kind === "AFTER_FINAL" ? "ignored" : "received") as ViewMessage["state"] }));
+    .map((m) => ({ id: m.id, direction: m.direction, kind: m.kind, guest_id: m.guest_id, subject: m.subject, body: m.body ?? null, at: m.at, state: (m.direction === "OUT" ? "sent" : m.kind === "LATE" || m.kind === "AFTER_FINAL" ? "ignored" : "received") as ViewMessage["state"] }));
   const metrics = computeMetrics(guests, ev.capacity, closed);
   const allocation = closed ? allocationFromGuests(guests, ev.capacity) : [];
   const plan = closed ? placeAttending(guests, allocation, venue) : null;

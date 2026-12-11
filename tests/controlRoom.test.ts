@@ -103,3 +103,13 @@ describe("buildAttention", () => {
     expect(buildAttention(snap({ guests: [g("G1", { status: "ACCEPTED" })] }), NOW_OPEN)).toEqual([]);
   });
 });
+
+describe("maskEmails", () => {
+  it("hides every email address and leaves the rest of the text alone", async () => {
+    const { maskEmails } = await import("@/lib/controlRoom");
+    expect(maskEmails("VIP Aarav (a.mehta+u01@gmail.com) and host@example.co.in never replied.")).toBe(
+      "VIP Aarav ([email hidden]) and [email hidden] never replied.",
+    );
+    expect(maskEmails("Yes, 2 of us. She is vegan.")).toBe("Yes, 2 of us. She is vegan.");
+  });
+});

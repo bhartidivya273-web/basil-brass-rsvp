@@ -106,7 +106,7 @@ describe("sqlStore", () => {
     expect(JSON.stringify(snap)).not.toMatch(/@/);
   });
 
-  it("control room: guest rows and a message log with no emails and no bodies", async () => {
+  it("control room: guest rows and a message log with the text but no email addresses", async () => {
     expect(await store.controlRoom()).toEqual({ event: null, guests: [], messages: [] });
     const run = await store.createRun(event, guests, T0);
     await store.recordInviteSent(run.guests[0].pk, T0, {
@@ -115,7 +115,7 @@ describe("sqlStore", () => {
       kind: "INVITATION",
       to: "neha@example.com",
       subject: "[EV-01] You're invited",
-      text: "secret body text",
+      text: "Dear Neha, reply to neha@example.com or call us.",
       messageId: null,
     });
     const room = await store.controlRoom();
@@ -125,9 +125,9 @@ describe("sqlStore", () => {
       ["G002", "Arjun", false, false],
     ]);
     expect(room.messages).toEqual([
-      { id: expect.any(Number), direction: "OUT", kind: "INVITATION", guest_id: "G001", subject: "[EV-01] You're invited", at: T0.toISOString() },
+      { id: expect.any(Number), direction: "OUT", kind: "INVITATION", guest_id: "G001", subject: "[EV-01] You're invited", body: "Dear Neha, reply to [email hidden] or call us.", at: T0.toISOString() },
     ]);
-    expect(JSON.stringify(room)).not.toMatch(/@example|secret body/);
+    expect(JSON.stringify(room)).not.toMatch(/@/);
   });
 
   it("saves the venue, the event extras and each guest's table preference, and gives them back", async () => {

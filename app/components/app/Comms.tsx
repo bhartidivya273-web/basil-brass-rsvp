@@ -20,6 +20,42 @@ function Marked({ text, ranges }: { text: string; ranges: { start: number; end: 
   return <>{out}</>;
 }
 
+const dietText = (d: string[]) => (d.length ? d.map((x) => DIET_META[x]?.label ?? x).join(", ") : "none stated");
+
+/** One short line for the conversation list: the guest's own words when the last message is a reply. */
+function preview(m: ViewMessage): string {
+  const text = (m.body ?? "").replace(/\s+/g, " ").trim();
+  if (m.direction === "IN" && text) return `“${text.slice(0, 90)}${text.length > 90 ? "…" : ""}”`;
+  return `${kindLabel(m.kind)}${m.subject ? ` · ${m.subject}` : ""}`;
+}
+
+/**
+ * Live replies: what the system made of this reply, from what happened next. The next email to
+ * the guest says if it asked for clarification; the latest reply carries the recorded outcome.
+ */
+function liveOutcome(m: ViewMessage, msgs: ViewMessage[], g: ViewGuest, closed: boolean): { tone: "ok" | "warn" | "bad" | "grey"; title: string; lines: string[] } {
+  if (m.state === "ignored") return { tone: "grey", title: "Not counted", lines: [m.kind === "LATE" ? "It arrived after the RSVP window closed." : "It arrived after the Final headcount was sent."] };
+  const i = msgs.indexOf(m);
+  const after = msgs.slice(i + 1);
+  const nextOut = after.find((x) => x.direction === "OUT");
+  const laterReply = after.some((x) => x.direction === "IN" && x.kind === "REPLY");
+  if (nextOut?.kind === "CLARIFICATION") return { tone: "warn", title: "Unclear: asked once more", lines: ["The reply didn't say clearly whether they are coming, so one clarifying email was sent."] };
+  if (laterReply) return { tone: "grey", title: "Superseded", lines: ["A later reply from this guest replaced this one."] };
+  if (g.opted_out) return { tone: "bad", title: "Asked to stop", lines: ["Recorded as declined. No further emails are sent to this guest."] };
+  const coming = ["ACCEPTED", "ATTENDING", "WAITLISTED"].includes(g.status);
+  if (coming) {
+    const lines = [`Party of ${1 + g.plus_ones} (${g.plus_ones ? `guest + ${g.plus_ones}` : "just the guest"})`, `Guest's diet: ${dietText(g.dietary.guest)}`];
+    g.dietary.plus_ones.forEach((d, k) => lines.push(`Guest ${k + 1}'s diet: ${dietText(d)}`));
+    if (g.status === "ATTENDING") lines.push(`Seated: ${g.seats} ${g.seats === 1 ? "seat" : "seats"} confirmed.`);
+    else if (g.status === "WAITLISTED") lines.push("Waitlisted: the venue was full when seats were given out.");
+    else if (!closed) lines.push("Seats are given out when the RSVP window closes.");
+    return { tone: "ok", title: "Coming", lines };
+  }
+  if (g.status === "DECLINED") return { tone: "bad", title: "Not coming", lines: ["Recorded as declined."] };
+  if (g.status === "CLARIFYING") return { tone: "warn", title: "Unclear: asked once more", lines: ["Waiting for an answer to the clarifying email."] };
+  return { tone: "grey", title: "Recorded", lines: [] };
+}
+
 /** A conversation inbox: one thread per guest, the whole journey in order, with what the AI extracted and what the rules decided beside each reply. */
 export default function Comms({ view, openGuest }: { view: EventView; openGuest: (id: string) => void }) {
   const sandbox = view.mode === "sandbox";
@@ -55,8 +91,29 @@ export default function Comms({ view, openGuest }: { view: EventView; openGuest:
     { k: "waiting", l: "Awaiting reply" },
   ];
 
+  const count = (k: string) => view.messages.filter((m) => m.kind === k).length;
+  const sentTotal = view.messages.filter((m) => m.direction === "OUT").length;
+  const replyTotal = view.messages.filter((m) => m.direction === "IN").length;
+  const waiting = view.guests.filter((g) => g.status === "INVITED").length;
+  const SUMMARY: { l: string; n: number }[] = [
+    { l: "Invitations", n: count("INVITATION") },
+    { l: "Reminders", n: count("REMINDER") },
+    { l: "Clarifications", n: count("CLARIFICATION") },
+    { l: "Confirmations", n: count("CONFIRMATION") },
+    { l: "Waitlist notes", n: count("WAITLIST") },
+    { l: "To the host", n: count("FINAL_HEADCOUNT") + count("ESCALATION") },
+  ];
+
   return (
     <div className="stack">
+      <div className="card" style={{ padding: "12px 16px" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 22px", alignItems: "baseline" }}>
+          <span><b style={{ font: "800 20px var(--head)" }}>{sentTotal}</b> <span className="muted">emails sent</span></span>
+          <span><b style={{ font: "800 20px var(--head)" }}>{replyTotal}</b> <span className="muted">replies received</span></span>
+          <span><b style={{ font: "800 20px var(--head)" }}>{waiting}</b> <span className="muted">still awaiting a reply</span></span>
+          <span className="muted small">{SUMMARY.filter((x) => x.n > 0).map((x) => `${x.l} ${x.n}`).join(" · ")}</span>
+        </div>
+      </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "space-between", alignItems: "center" }}>
         <ul className="chips" aria-label="Filter conversations">
           {FILTERS.map((x) => (
@@ -65,7 +122,7 @@ export default function Comms({ view, openGuest }: { view: EventView; openGuest:
         </ul>
         <input className="input" style={{ maxWidth: 240 }} placeholder="Search guests" aria-label="Search conversations" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
-      <p className="muted small">{sandbox ? "Sample data: emails are simulated and never sent." : "A sent email means the mail server accepted it. Delivery to the guest's inbox is not confirmed."}</p>
+      <p className="muted small">{sandbox ? "Sample data: emails are simulated and never sent." : "Every email exactly as it was sent, and every reply exactly as the guest wrote it (email addresses hidden). A sent email means the mail server accepted it; delivery to the guest's inbox is not confirmed."}</p>
 
       <div className="inbox">
         <div className="inbox-l" role="list" aria-label="Conversations">
@@ -75,7 +132,7 @@ export default function Comms({ view, openGuest }: { view: EventView; openGuest:
             return (
               <button key={c.id} type="button" role="listitem" className={`conv${active?.id === c.id ? " is-on" : ""}`} onClick={() => setSel(c.id)}>
                 <span className="conv-top"><span>{c.name}</span><span className="muted small">{clock(last.at)}</span></span>
-                <span className="conv-p">{kindLabel(last.kind)}{last.subject ? ` · ${last.subject}` : ""}</span>
+                <span className="conv-p">{last.direction === "IN" ? "Replied: " : "Sent: "}{preview(last)}</span>
                 {c.guest && <span><StatusBadge status={c.guest.status} opted={c.guest.opted_out} closed={view.event.closed} /></span>}
               </button>
             );
@@ -104,9 +161,18 @@ export default function Comms({ view, openGuest }: { view: EventView; openGuest:
                         <span>{dayTime(m.at)} · {m.state === "simulated" ? "Simulated" : m.state === "ignored" ? "Ignored" : m.direction === "IN" ? "Received" : "Sent"}</span>
                       </div>
                       {m.subject && <b style={{ fontSize: 13.5 }}>{m.subject}</b>}
-                      {m.body ? <div className="msg-b">{rec && m.direction === "IN" ? <Marked text={m.body} ranges={rec.highlights} /> : m.body}</div> : <p className="muted small">Email text is not shown on this shared workspace.</p>}
+                      {m.body ? <div className="msg-b" style={m.kind === "FINAL_HEADCOUNT" ? { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12.5 } : undefined}>{rec && m.direction === "IN" ? <Marked text={m.body} ranges={rec.highlights} /> : m.body}</div> : <p className="muted small">No text was stored for this email.</p>}
                       {m.note && <p className="callout warn small">{m.note}</p>}
                     </div>
+                    {!sandbox && m.direction === "IN" && active.guest && (() => {
+                      const o = liveOutcome(m, active.msgs, active.guest, view.event.closed);
+                      return (
+                        <div className="card" style={{ maxWidth: 560, marginLeft: "auto", borderColor: "#dccff1", background: "#fbf8ff", padding: "10px 14px" }}>
+                          <div className="card-h" style={{ marginBottom: o.lines.length ? 6 : 0 }}><h3 style={{ fontSize: 14 }}>What we understood</h3><Badge tone={o.tone === "ok" ? "ok" : o.tone === "warn" ? "warn" : o.tone === "bad" ? "bad" : "grey"}>{o.title}</Badge></div>
+                          {o.lines.length > 0 && <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13.5 }}>{o.lines.map((l, k) => <li key={k}>{l}</li>)}</ul>}
+                        </div>
+                      );
+                    })()}
                     {rec && (
                       <div className="grid-2e" style={{ maxWidth: 760 }}>
                         <div className="card" style={{ borderColor: "#dccff1", background: "#fbf8ff" }}>

@@ -215,8 +215,8 @@ export function buildCases({ overrides = {} } = {}) {
             ? check("contains no email addresses", "CRITICAL", !/@/.test(r.text), "found an '@' in the response")
             : skip("contains no email addresses", "CRITICAL", `The endpoint returned HTTP ${r.status}, so there is no data to inspect.`),
           r.status === 200
-            ? check("messages carry no body text", "HIGH", !/"(body|text|from|to|email)"/.test(msgKeys), `message keys ${msgKeys.slice(0, 120)}`)
-            : skip("messages carry no body text", "HIGH", `The endpoint returned HTTP ${r.status}, so there is no data to inspect.`),
+            ? check("messages carry no address fields", "HIGH", !/"(from|to|email|from_email|to_email)"/.test(msgKeys), `message keys ${msgKeys.slice(0, 120)}`)
+            : skip("messages carry no address fields", "HIGH", `The endpoint returned HTTP ${r.status}, so there is no data to inspect.`),
         ];
       },
     },

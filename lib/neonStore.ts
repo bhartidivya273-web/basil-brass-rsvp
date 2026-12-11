@@ -2,7 +2,7 @@ import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import type { EventInfo, GuestRow } from "./parseWorkbook";
 import type { ActiveRun, AppliedReply, EventDetails, OutgoingLog, SeenMessage, SentEffect, Store, StoredGuest, TickStore } from "./store";
 import { parseStoredDietary } from "./headcount";
-import type { ControlEvent, ControlSnapshot } from "./controlRoom";
+import { maskEmails, type ControlEvent, type ControlSnapshot } from "./controlRoom";
 
 /**
  * Tables are created by the app on first use, so no one has to run SQL by hand.
@@ -378,7 +378,7 @@ export function sqlStore(query: QueryFn): SqlStore {
      * The newest event that hasn't been replaced, with one line per guest in file order.
      * Public, so it carries guest IDs and names but never email addresses.
      */
-    /** The control room: richer guest rows and the message log (no addresses, no bodies). */
+    /** The control room: richer guest rows and the message log, with text but no addresses. */
     async controlRoom(): Promise<ControlSnapshot> {
       await ensureSchema();
       const [ev] = await sql.query(
@@ -396,7 +396,7 @@ export function sqlStore(query: QueryFn): SqlStore {
           [ev.id],
         ),
         sql.query(
-          `SELECT m.id, m.direction, m.kind, m.subject, m.created_at, g.guest_id
+          `SELECT m.id, m.direction, m.kind, m.subject, m.body, m.created_at, g.guest_id
            FROM messages m LEFT JOIN guests g ON g.id = m.guest_pk
            WHERE m.event_pk = $1 AND m.kind NOT IN ('OURS', 'UNKNOWN_SENDER')
            ORDER BY m.created_at DESC, m.id DESC LIMIT 400`,
@@ -439,7 +439,8 @@ export function sqlStore(query: QueryFn): SqlStore {
           direction: r.direction === "IN" ? ("IN" as const) : ("OUT" as const),
           kind: String(r.kind),
           guest_id: r.guest_id === null || r.guest_id === undefined ? null : String(r.guest_id),
-          subject: r.subject === null || r.subject === undefined ? null : String(r.subject),
+          subject: r.subject === null || r.subject === undefined ? null : maskEmails(String(r.subject)),
+          body: r.body === null || r.body === undefined || String(r.body).trim() === "" ? null : maskEmails(String(r.body)),
           at: iso(r.created_at)!,
         })),
       };
