@@ -470,6 +470,45 @@ describe("runTick: reminders (max 2, only while the window is open)", () => {
     const r = await runTick({ ...deps, now: () => at(30) });
     expect(r.reminders_sent).toBe(0);
   });
+
+  // Live bug, 11 Dec: Gmail search hadn't indexed a 12-second-old "yes" yet, so the guest got a
+  // reminder right after replying. The thread is now checked directly before each reminder.
+  describe("a reply Gmail search hasn't shown yet", () => {
+    const setup = (threadsHaveReply: (ids: string[]) => Promise<boolean>) => {
+      store.runs = [run([{ pk: 11, guest_id: "G001", email: "neha@example.com" }], { reminder_gap_minutes: 15 })];
+      const asked: number[] = [];
+      const seenIds: string[][] = [];
+      const s = Object.assign(Object.create(store), {
+        outgoingGmailIds: async (pk: number) => (asked.push(pk), ["gm-invite-11"]),
+      });
+      const i = Object.assign(Object.create(inbox), {
+        threadsHaveReply: async (ids: string[]) => (seenIds.push(ids), threadsHaveReply(ids)),
+      });
+      return { d: { ...deps, store: s, inbox: i, now: () => at(15) }, asked, seenIds };
+    };
+
+    it("holds the reminder back when the guest's thread already has a reply", async () => {
+      const { d, asked, seenIds } = setup(async () => true);
+      const r = await runTick(d);
+      expect(r.reminders_sent).toBe(0);
+      expect(r.reminders_skipped).toBe(1);
+      expect(asked).toEqual([11]);
+      expect(seenIds).toEqual([["gm-invite-11"]]);
+      expect(mailer.sent).toHaveLength(0);
+    });
+
+    it("still reminds when the thread has no reply", async () => {
+      const { d } = setup(async () => false);
+      expect((await runTick(d)).reminders_sent).toBe(1);
+    });
+
+    it("still reminds if the thread can't be read (the old behaviour)", async () => {
+      const { d } = setup(async () => {
+        throw new Error("Gmail read failed (500)");
+      });
+      expect((await runTick(d)).reminders_sent).toBe(1);
+    });
+  });
 });
 
 describe("runTick: closing the window", () => {

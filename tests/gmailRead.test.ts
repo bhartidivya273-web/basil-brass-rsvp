@@ -55,6 +55,22 @@ describe("parseReferences", () => {
 });
 
 describe("gmailInbox", () => {
+  it("threadsHaveReply: reads the threads of sent messages and spots a message we didn't send", async () => {
+    const ours = { payload: { headers: [{ name: "X-Basil-Brass", value: "1" }] } };
+    const guest = { payload: { headers: [] } };
+    const threads: Record<string, unknown[]> = { t1: [ours], t2: [ours, guest] };
+    const { fn, urls } = fake((u) => {
+      const msg = u.pathname.match(/\/messages\/([^/]+)$/);
+      if (msg) return json({ id: msg[1], threadId: msg[1] === "invite" ? "t1" : "t2" });
+      const th = u.pathname.match(/\/threads\/([^/]+)$/);
+      if (th) return json({ messages: threads[th[1]] });
+    });
+    const inbox = gmailInbox(cfg, { fetch: fn });
+    expect(await inbox.threadsHaveReply!(["invite"])).toBe(false);
+    expect(await inbox.threadsHaveReply!(["invite", "reminder"])).toBe(true);
+    expect(urls.some((u) => u.pathname.endsWith("/threads/t2") && u.searchParams.get("format") === "metadata")).toBe(true);
+  });
+
   it("lists inbox ids after a time, across pages, up to the cap", async () => {
     const { fn, urls } = fake((u) => {
       if (u.pathname.endsWith("/messages")) {

@@ -379,6 +379,16 @@ export function sqlStore(query: QueryFn): SqlStore {
      * Public, so it carries guest IDs and names but never email addresses.
      */
     /** The control room: richer guest rows and the message log, with text but no addresses. */
+    async outgoingGmailIds(guestPk: number): Promise<string[]> {
+      const rows = await sql.query(
+        `SELECT message_id FROM messages
+         WHERE guest_pk = $1 AND direction = 'OUT' AND message_id IS NOT NULL
+         ORDER BY created_at DESC, id DESC LIMIT 5`,
+        [guestPk],
+      );
+      return rows.map((r) => String(r.message_id));
+    },
+
     async controlRoom(): Promise<ControlSnapshot> {
       await ensureSchema();
       const [ev] = await sql.query(

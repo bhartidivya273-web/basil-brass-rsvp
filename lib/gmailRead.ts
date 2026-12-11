@@ -19,6 +19,12 @@ export interface Inbox {
   listSince(after: Date, max: number): Promise<string[]>;
   getMeta(id: string): Promise<InboxMeta>;
   getFull(id: string): Promise<InboxMessage>;
+  /**
+   * True if any thread holding one of these sent messages also holds a message we didn't send
+   * (a guest's reply). Reads the threads directly, so a reply Gmail hasn't indexed for search yet
+   * still counts.
+   */
+  threadsHaveReply?(sentIds: string[]): Promise<boolean>;
 }
 
 const API = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
@@ -133,6 +139,24 @@ export function gmailInbox(
       url.searchParams.set("format", "full");
       const m = await get<GmailMessage>(url.toString());
       return { ...toMeta(m), text: bodyText(m.payload) };
+    },
+
+    async threadsHaveReply(sentIds: string[]) {
+      const threads = new Set<string>();
+      for (const id of sentIds) {
+        const url = new URL(`${API}/${encodeURIComponent(id)}`);
+        url.searchParams.set("format", "minimal");
+        const m = await get<{ threadId?: string }>(url.toString());
+        if (m.threadId) threads.add(m.threadId);
+      }
+      for (const t of threads) {
+        const url = new URL(`${API.replace(/messages$/, "threads")}/${encodeURIComponent(t)}`);
+        url.searchParams.set("format", "metadata");
+        url.searchParams.append("metadataHeaders", OUR_HEADER);
+        const thread = await get<{ messages?: GmailMessage[] }>(url.toString());
+        if ((thread.messages ?? []).some((m) => header(m.payload, OUR_HEADER) === "")) return true;
+      }
+      return false;
     },
   };
 }

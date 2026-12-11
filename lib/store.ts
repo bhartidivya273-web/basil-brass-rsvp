@@ -119,6 +119,8 @@ export interface TickStore {
   outgoingReferences(eventPks: number[]): Promise<Map<string, number>>;
   /** Mark a send as done (reminder count, escalated, close email, final_sent) and log it, in one statement. */
   markSent(effect: SentEffect, at: Date, log: OutgoingLog): Promise<void>;
+  /** Gmail ids of the emails already sent to this guest (invitation, reminders), newest first. */
+  outgoingGmailIds?(guestPk: number): Promise<string[]>;
 }
 
 /** Everything the upload flow needs from the database. */

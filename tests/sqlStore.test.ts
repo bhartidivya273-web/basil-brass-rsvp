@@ -130,6 +130,17 @@ describe("sqlStore", () => {
     expect(JSON.stringify(room)).not.toMatch(/@/);
   });
 
+  it("outgoingGmailIds: the Gmail ids sent to one guest, newest first, ignoring other guests", async () => {
+    const run = await store.createRun(event, guests, T0);
+    const [a, b] = run.guests;
+    const log = (guestPk: number, messageId: string | null) => ({ eventPk: run.eventPk, guestPk, kind: "INVITATION" as const, to: "x@example.com", subject: "s", text: "t", messageId });
+    await store.recordInviteSent(a.pk, T0, log(a.pk, "gm-a-invite"));
+    await store.recordInviteSent(b.pk, T0, log(b.pk, "gm-b-invite"));
+    await store.markSent({ kind: "reminder", guestPk: a.pk }, new Date(T0.getTime() + 60_000), { ...log(a.pk, "gm-a-rem1"), kind: "REMINDER" as const });
+    expect(await store.outgoingGmailIds!(a.pk)).toEqual(["gm-a-rem1", "gm-a-invite"]);
+    expect(await store.outgoingGmailIds!(b.pk)).toEqual(["gm-b-invite"]);
+  });
+
   it("saves the venue, the event extras and each guest's table preference, and gives them back", async () => {
     const venue = { name: "Orchid Hall", room: { width_m: 10, depth_m: 8 }, tables: [], seats: [], elements: [] };
     const withPrefs = guests.map((g, i) => ({ ...g, preferred_table_id: i === 0 ? "T01" : null, group_label: i === 0 ? "Client team" : null }));

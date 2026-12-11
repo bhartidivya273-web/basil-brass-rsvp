@@ -48,6 +48,8 @@ export type TickResult = {
   /** Replies seen but not yet handled (over the per-tick cap, or retrying after a failure). */
   waiting: number;
   reminders_sent: number;
+  /** Reminders held back because the guest's thread already holds an unread reply. */
+  reminders_skipped?: number;
   /** Event IDs closed in this tick. */
   closed: string[];
   escalations_sent: number;
@@ -349,12 +351,29 @@ async function sendAndMark(
   await deps.store.markSent(effect, deps.now(), { ...log, to, ...email, messageId, rfcMessageId });
 }
 
+async function hasUnreadReply(deps: TickDeps, guestPk: number): Promise<boolean> {
+  if (!deps.inbox.threadsHaveReply || !deps.store.outgoingGmailIds) return false;
+  try {
+    const ids = await deps.store.outgoingGmailIds(guestPk);
+    return ids.length > 0 && (await deps.inbox.threadsHaveReply(ids));
+  } catch {
+    return false;
+  }
+}
+
 async function sendReminders(deps: TickDeps, runs: ActiveRun[], deadline: number, result: TickResult) {
   for (const run of runs) {
     if (run.status !== "RUNNING") continue;
     for (const g of run.guests) {
       if (deps.now().getTime() >= deadline) return;
       if (!reminderDue(g, run.reminder_gap_minutes, run.window_closes_at, deps.now())) continue;
+      // Gmail search can lag a few seconds behind a new reply, so this check may not have read it.
+      // Look inside the guest's threads directly: if they replied, skip the reminder and let the
+      // next check read the reply. If the look itself fails, remind as before.
+      if (await hasUnreadReply(deps, g.pk)) {
+        result.reminders_skipped = (result.reminders_skipped ?? 0) + 1;
+        continue;
+      }
       const email = reminderEmail({ event_id: run.event_id, event_name: run.name }, g, run.window_closes_at);
       try {
         await sendAndMark(deps, g.email, email, { kind: "reminder", guestPk: g.pk }, {
